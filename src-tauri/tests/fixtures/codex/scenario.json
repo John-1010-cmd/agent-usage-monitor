@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "id": "codex-late-fork-baseline",
+  "source": "codex",
+  "synthetic": true,
+  "clientVersion": null,
+  "files": [
+    "sessions/2000/01/02/rollout-parent.jsonl",
+    "sessions/2000/01/02/rollout-child.jsonl",
+    "archived_sessions/rollout-child.jsonl",
+    "cases/paired-response.jsonl",
+    "cases/suffix-parent.jsonl",
+    "cases/suffix-child.jsonl",
+    "cases/mixed-coverage.jsonl"
+  ],
+  "sha256": {
+    "sessions/2000/01/02/rollout-parent.jsonl": "ccbf1b35256b3cfb7ee8c9485aeb9cbb7b1d09a129b709f585eee11f42a84a50",
+    "sessions/2000/01/02/rollout-child.jsonl": "2231b107df9b1d7e3a1b97b619559563174e813a47eb7c3f4f0d34df28df873c",
+    "archived_sessions/rollout-child.jsonl": "2231b107df9b1d7e3a1b97b619559563174e813a47eb7c3f4f0d34df28df873c",
+    "cases/paired-response.jsonl": "3f6095396fe542a878be33dfa86746e373cd2b08cef67f493892cd53e57442a3",
+    "cases/suffix-parent.jsonl": "bbfba8e96f4533924027852470ae78cc40b77dcc10fb565673c6a86975d3d991",
+    "cases/suffix-child.jsonl": "b8185105c2840ab34745456192f6927157b36cb3f9a9a6f68669ae26f7cb55f9",
+    "cases/mixed-coverage.jsonl": "53a327da7f7181f48f329c2d70c3592374c4b3196fb0c7b4a4a26890477df401"
+  },
+  "cases": {
+    "mixedCoverage": {
+      "response": { "file": "cases/mixed-coverage.jsonl", "line": 3 },
+      "proven": {
+        "from": { "file": "cases/mixed-coverage.jsonl", "line": 2, "key": "overlap-start" },
+        "to": { "file": "cases/mixed-coverage.jsonl", "line": 4, "key": "overlap-remainder" },
+        "coveredResponses": [{ "file": "cases/mixed-coverage.jsonl", "line": 3 }]
+      },
+      "unproven": {
+        "from": { "file": "cases/mixed-coverage.jsonl", "line": 2, "key": "overlap-start" },
+        "to": { "file": "cases/mixed-coverage.jsonl", "line": 4, "key": "overlap-remainder" },
+        "coveredResponses": null
+      },
+      "rollback": {
+        "from": { "file": "cases/mixed-coverage.jsonl", "line": 4, "key": "overlap-remainder" },
+        "to": { "file": "cases/mixed-coverage.jsonl", "line": 5, "key": "overlap-rollback" },
+        "coveredResponses": []
+      }
+    },
+    "lateIndependentSuffix": {
+      "parentUsage": { "file": "cases/suffix-parent.jsonl", "line": 2, "key": "suffix-parent-output" },
+      "forkHead": {
+        "from": { "file": "cases/suffix-parent.jsonl", "line": 2, "key": "suffix-parent-fork" },
+        "to": { "file": "cases/suffix-child.jsonl", "line": 2, "key": "suffix-child-head" },
+        "coveredResponses": []
+      },
+      "independentTail": {
+        "from": { "file": "cases/suffix-child.jsonl", "line": 2, "key": "suffix-child-head" },
+        "to": { "file": "cases/suffix-child.jsonl", "line": 3, "key": "suffix-child-tail" },
+        "coveredResponses": []
+      }
+    },
+    "pairedResponse": {
+      "sameCall": {
+        "response": { "file": "cases/paired-response.jsonl", "line": 2 },
+        "tokenCount": { "file": "cases/paired-response.jsonl", "line": 3, "key": "paired-token-count" }
+      },
+      "independentResponse": { "file": "cases/paired-response.jsonl", "line": 4 }
+    }
+  },
+  "evidence": {
+    "parentNativeUsage": { "file": "sessions/2000/01/02/rollout-parent.jsonl", "line": 2 },
+    "fork": {
+      "parentBoundary": { "file": "sessions/2000/01/02/rollout-parent.jsonl", "line": 3 },
+      "childReplayedBoundary": { "file": "sessions/2000/01/02/rollout-child.jsonl", "line": 2 },
+      "childCurrentUsage": { "file": "sessions/2000/01/02/rollout-child.jsonl", "line": 3 }
+    },
+    "archiveCopy": {
+      "original": "sessions/2000/01/02/rollout-child.jsonl",
+      "copy": "archived_sessions/rollout-child.jsonl"
+    }
+  },
+  "runs": [
+    {
+      "id": "child-first-restart",
+      "steps": [
+        {
+          "read": { "file": "sessions/2000/01/02/rollout-child.jsonl", "lines": [1, 2, 3] },
+          "expect": { "eventKeys": [], "pendingEventKeys": ["child-after-fork"], "totalOutputTokens": 0 }
+        },
+        {
+          "restart": true,
+          "expect": { "eventKeys": [], "pendingEventKeys": ["child-after-fork"], "totalOutputTokens": 0 }
+        },
+        {
+          "read": { "file": "sessions/2000/01/02/rollout-parent.jsonl", "lines": [1, 2, 3] },
+          "expect": { "eventKeys": ["parent-output", "child-after-fork"], "pendingEventKeys": [], "totalOutputTokens": 120 }
+        },
+        {
+          "read": { "file": "archived_sessions/rollout-child.jsonl", "lines": [1, 2, 3] },
+          "expect": { "eventKeys": ["parent-output", "child-after-fork"], "pendingEventKeys": [], "totalOutputTokens": 120 }
+        },
+        { "rescan": true },
+        { "case": "pairedResponse", "read": { "file": "cases/paired-response.jsonl", "lines": [1, 2, 3, 4] } },
+        { "case": "lateIndependentSuffix", "read": { "file": "cases/suffix-child.jsonl", "lines": [1, 2, 3] } },
+        { "case": "lateIndependentSuffix", "read": { "file": "cases/suffix-parent.jsonl", "lines": [1, 2] } },
+        { "case": "mixedCoverage", "read": { "file": "cases/mixed-coverage.jsonl", "lines": [1, 2, 3, 4, 5] } }
+      ]
+    },
+    {
+      "id": "parent-first-split-restart",
+      "steps": [
+        {
+          "read": { "file": "sessions/2000/01/02/rollout-parent.jsonl", "lines": [1, 2, 3] },
+          "expect": { "eventKeys": ["parent-output"], "pendingEventKeys": [], "totalOutputTokens": 100 }
+        },
+        {
+          "read": { "file": "sessions/2000/01/02/rollout-child.jsonl", "lines": [1, 2] },
+          "expect": { "eventKeys": ["parent-output"], "pendingEventKeys": [], "totalOutputTokens": 100 }
+        },
+        { "restart": true },
+        {
+          "read": { "file": "sessions/2000/01/02/rollout-child.jsonl", "lines": [3] },
+          "expect": { "eventKeys": ["parent-output", "child-after-fork"], "pendingEventKeys": [], "totalOutputTokens": 120 }
+        },
+        {
+          "read": { "file": "archived_sessions/rollout-child.jsonl", "lines": [1, 2, 3] },
+          "expect": { "eventKeys": ["parent-output", "child-after-fork"], "pendingEventKeys": [], "totalOutputTokens": 120 }
+        },
+        { "rescan": true },
+        { "case": "pairedResponse", "read": { "file": "cases/paired-response.jsonl", "lines": [1, 2, 3, 4] } },
+        { "case": "lateIndependentSuffix", "read": { "file": "cases/suffix-child.jsonl", "lines": [1, 2, 3] } },
+        { "case": "lateIndependentSuffix", "read": { "file": "cases/suffix-parent.jsonl", "lines": [1, 2] } },
+        { "case": "mixedCoverage", "read": { "file": "cases/mixed-coverage.jsonl", "lines": [1, 2, 3, 4, 5] } }
+      ]
+    }
+  ],
+  "expected": {
+    "events": [
+      { "key": "parent-output", "outputTokens": 100 },
+      { "key": "child-after-fork", "outputTokens": 20 }
+    ],
+    "totalOutputTokens": 120
+  },
+  "assumptions": [
+    "所有 ID、时间、文件名和记录均为合成；JSONL 是精简的 rollout 样式，不代表任何已验证客户端版本、字段语义或刷盘时序。夹具无可信完成计时或终态前计数，不用于声明实时能力。",
+    "每个 run 从空账和空可见文件集开始。read 公开并投递指定的 1 起始行；restart 不公开新输入，rescan 仅重投此前可见行。expect 是处理和依赖重试后的账本检查点，键是夹具逻辑标签，不规定原生响应身份或游标实现。",
+    "父、子的第 1 行给出不同的合成会话 ID。fork 显式约定子第 2 行是父第 3 行的重放边界；两行逐字相同，但相同内容或时间本身不能证明父子关联。边界不带计量，只有读到对应父用量记录才能取得基线。",
+    "假设父第 2 行的 last_token_usage.output_tokens 是父自身独立的增量 100；同一行 total_token_usage.output_tokens 是到分叉边界仍有效的累计 100，二者不相加。假设子第 3 行当前累计 120 与该基线同口径、连续且无缺口或重置；这不是从时间戳、单调数值或文件路径自动认出的。",
+    "从上述输入推导：缺父时只将子当前累计延期，不计 120；补父后不需再读子的新行即可确认子会话的区间差分 120−100=20，不虚构响应 ID。父自身的 100 独立入账。",
+    "归档与活跃子文件逐字节相同且有相同合成会话身份；archiveCopy 明示两者是同一 rollout。重投或全扫不产生新事件，最终两条已知输出共 120。未报告的用量维度不填零，空账合计 0 不是用量字段。",
+    "标有 case 的 read 将独立合成片段交给静态门禁，不并入上方旧 120 末态。Rust 回归从 cases 的行引用及各自 JSONL 重放这些片段；原始输出数字只来自 JSONL。",
+    "pairedResponse 的响应行采用 Responses 完成事件的结构，不宣称此事件会写进真实 rollout。sameCall 明示响应 A 与 token_count 的 last_token_usage 是同调用、同口径；另一条响应即使模型、时间、用量相等也有自己的身份。",
+    "lateIndependentSuffix 明示子头段以上游分叉累计为起点；子尾段以自己的 110 为起点，同口径连续且与父量、头段及响应均不重叠。只有头段依赖晚到的父基线。",
+    "mixedCoverage 的 from/to 给出要比较的累计端点；coveredResponses 列出全部被包含的同口径独立响应，空数组表示已证不含响应，null 表示尚无法证实重叠。rollback 是反例，不能证明 130→90 是有效增长；同一行的 last_token_usage 不被视为独立新量。"
+  ]
+}

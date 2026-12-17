@@ -1,0 +1,41 @@
+{
+  "synthetic": true,
+  "acceptance": "AC1-05",
+  "notes": [
+    "Fixed synthetic ledger inputs, not a client sample or a live price catalog.",
+    "A's total input includes both cache buckets; its output includes reasoning tokens.",
+    "B reports independent buckets. C is from a different source and reports no split. An omitted bucket is unknown, not zero.",
+    "The invalid row claims a total input that already includes 8 cache reads but is only 7."
+  ],
+  "price": {
+    "version": "synthetic-ac1-05-v1",
+    "price_key": "synthetic-model",
+    "rates": ["2", "0.2", "2.5", "10"],
+    "multiplier": "1"
+  },
+  "a": {
+    "source": "synthetic-source-a",
+    "key": "synthetic-a",
+    "tokens": { "total_input": 550, "cache_read": 400, "cache_write": 50, "output": 20 }
+  },
+  "b": {
+    "source": "synthetic-source-a",
+    "key": "synthetic-b",
+    "tokens": { "new_input": 0, "cache_read": 8, "cache_write": 0, "output": 0 }
+  },
+  "c": {
+    "source": "synthetic-source-c",
+    "key": "synthetic-c",
+    "tokens": { "total_input": 550, "output": 20 }
+  },
+  "output_only": {
+    "source": "synthetic-source-c",
+    "key": "synthetic-output-only",
+    "tokens": { "output": 1 }
+  },
+  "invalid_inclusive": {
+    "source": "synthetic-source-a",
+    "key": "synthetic-over-total",
+    "tokens": { "total_input": 7, "cache_read": 8 }
+  }
+}

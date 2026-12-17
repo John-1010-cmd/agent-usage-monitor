@@ -1,0 +1,5 @@
+{"type":"turn","timestamp":"2025-01-01T00:00:03Z","payload":{"model":"fixture-model","usage":{"new_input_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":200}}}
+{"type":"step.end","timestamp":"2025-01-01T00:00:03Z","payload":{"model":"fixture-model","usage":{"new_input_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":120}}}
+{"type":"step.end","timestamp":"2025-01-01T00:00:03Z","payload":{"model":"fixture-model","usage":{"new_input_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":80}}}
+{"type":"turn.end","timestamp":"2025-01-01T00:00:03Z","payload":{}}
+{"type":"step.end","timestamp":"2025-01-01T00:00:03Z","payload":{"usage":{"output_tokens":200}}}

@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","requestId":"req_fixture_link","message":{"id":"msg_fixture_independent","model":"fixture-model"}}
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","message":{"id":"msg_fixture_merge","model":"fixture-model","usage":{"output_tokens":7}}}

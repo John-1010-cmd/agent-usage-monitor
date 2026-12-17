@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 1,
+  "id": "kimi-turn-replacement",
+  "source": "kimi",
+  "synthetic": true,
+  "clientVersion": null,
+  "files": [
+    "parent.wire.jsonl",
+    "child-a.wire.jsonl",
+    "child-b.wire.jsonl",
+    "pairs.wire.jsonl",
+    "unbound.wire.jsonl"
+  ],
+  "sha256": {
+    "parent.wire.jsonl": "7347da38f1ce009b89c9fdfc58f221506de8b1e9cc2ed46a1f2d089ad3d919ee",
+    "child-a.wire.jsonl": "8f8d259cd31e6074a5719ccd500fc65d42d804ff6dc57e65d1dfe01e076e97b3",
+    "child-b.wire.jsonl": "8b5e2e0704f227f516b484bbe2fb86acaae4464bba44b7f40e5af9611a3f2010",
+    "pairs.wire.jsonl": "08a456b78829395be05d6c35a2e2dec0005a5bf5063e5bf7ca3cec3dac5028d0",
+    "unbound.wire.jsonl": "724a61636ac01b61a4b506a0629b98fe57eac645da6559da0ef4ace39e6392d4"
+  },
+  "inputs": {
+    "turn": {
+      "key": "turn:fixture-turn-a",
+      "sessionId": "fixture-session-a",
+      "agentId": "fixture-parent",
+      "start": { "file": "parent.wire.jsonl", "line": 1 },
+      "fallback": { "file": "parent.wire.jsonl", "line": 2 }
+    },
+    "coverage": {
+      "turnKey": "turn:fixture-turn-a",
+      "availableOn": { "file": "parent.wire.jsonl", "line": 3 },
+      "completeResponseKeys": ["step:fixture-a", "step:fixture-b"],
+      "basis": "合成封闭清单以此 turn 的开始和关闭为边界，列尽其旧汇总覆盖的全部、逐响应不重叠的输出。清单只在关闭行投递时可用；关闭行本身、文件末端、时间戳相近和 10+20=30 都不能证明清单完整。还须逐键读到同口径的终态；清单到齐但缺一笔终态也不换账。"
+    },
+    "responses": [
+      {
+        "key": "step:fixture-a",
+        "turnKey": "turn:fixture-turn-a",
+        "agentId": "fixture-child-a",
+        "parentAgentId": "fixture-parent",
+        "start": { "file": "child-a.wire.jsonl", "line": 1 },
+        "end": { "file": "child-a.wire.jsonl", "line": 2 },
+        "modelLink": { "file": "pairs.wire.jsonl", "line": 1 }
+      },
+      {
+        "key": "step:fixture-b",
+        "turnKey": "turn:fixture-turn-a",
+        "agentId": "fixture-child-b",
+        "parentAgentId": "fixture-parent",
+        "start": { "file": "child-b.wire.jsonl", "line": 1 },
+        "end": { "file": "child-b.wire.jsonl", "line": 2 },
+        "modelLink": { "file": "pairs.wire.jsonl", "line": 2 }
+      }
+    ],
+    "unbound": { "file": "unbound.wire.jsonl", "lines": [1, 2] },
+    "concurrency": {
+      "runId": "pairs-before-ends-with-concurrent-starts",
+      "clockOriginUtc": "2025-01-01T00:00:00.000Z",
+      "checkpointMs": 210,
+      "parentAgentId": "fixture-parent",
+      "parentActivity": "waiting-only",
+      "responseKeys": ["step:fixture-a", "step:fixture-b"],
+      "basis": "此处开始行是合成活跃证据：父只等待，两子在同一会话但各自有独立响应；读取第二个子开始时，两个开始已可读，两个终态的源时刻均未到。活动与用量分开判断。"
+    }
+  },
+  "runs": [
+    {
+      "id": "ends-before-pairs-and-late-closure",
+      "steps": [
+        {
+          "read": { "file": "parent.wire.jsonl", "lines": [1, 2] },
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "unbound.wire.jsonl", "lines": [1, 2] },
+          "expect": {
+            "eventKeys": ["turn:fixture-turn-a"],
+            "pendingRecords": [{ "file": "unbound.wire.jsonl", "lines": [1, 2] }],
+            "totalOutputTokens": 30
+          }
+        },
+        {
+          "read": { "file": "child-a.wire.jsonl", "lines": [1, 2] },
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "restart": true,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "child-b.wire.jsonl", "lines": [1, 2] },
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a", "step:fixture-b"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "parent.wire.jsonl", "lines": [3] },
+          "expect": { "eventKeys": ["step:fixture-a", "step:fixture-b"], "pendingCoverage": [], "modelAliases": {}, "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "pairs.wire.jsonl", "lines": [1] },
+          "expect": { "eventKeys": ["step:fixture-a", "step:fixture-b"], "modelAliases": { "step:fixture-a": "fixture-kimi-alpha" }, "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "pairs.wire.jsonl", "lines": [2] },
+          "expect": { "eventKeys": ["step:fixture-a", "step:fixture-b"], "modelAliases": { "step:fixture-a": "fixture-kimi-alpha", "step:fixture-b": "fixture-kimi-beta" }, "totalOutputTokens": 30 }
+        },
+        { "rescan": true }
+      ]
+    },
+    {
+      "id": "pairs-before-ends-with-concurrent-starts",
+      "steps": [
+        { "read": { "file": "parent.wire.jsonl", "lines": [1] }, "observedAtMs": 10 },
+        { "read": { "file": "child-a.wire.jsonl", "lines": [1] }, "observedAtMs": 110 },
+        {
+          "read": { "file": "child-b.wire.jsonl", "lines": [1] },
+          "observedAtMs": 210,
+          "expect": {
+            "eventKeys": [],
+            "totalOutputTokens": 0,
+            "activeRows": [
+              { "key": "step:fixture-a", "state": "no-comparable-counts" },
+              { "key": "step:fixture-b", "state": "no-comparable-counts" }
+            ]
+          }
+        },
+        {
+          "read": { "file": "parent.wire.jsonl", "lines": [2] },
+          "observedAtMs": 3400,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "pairs.wire.jsonl", "lines": [1, 2] },
+          "observedAtMs": 3410,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "totalOutputTokens": 30 }
+        },
+        { "read": { "file": "unbound.wire.jsonl", "lines": [1, 2] }, "observedAtMs": 3420 },
+        {
+          "read": { "file": "child-a.wire.jsonl", "lines": [2] },
+          "observedAtMs": 3430,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "restart": true,
+          "observedAtMs": 3440,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "parent.wire.jsonl", "lines": [3] },
+          "observedAtMs": 3450,
+          "expect": { "eventKeys": ["turn:fixture-turn-a"], "pendingCoverage": ["step:fixture-a"], "totalOutputTokens": 30 }
+        },
+        {
+          "read": { "file": "child-b.wire.jsonl", "lines": [2] },
+          "observedAtMs": 3460,
+          "expect": { "eventKeys": ["step:fixture-a", "step:fixture-b"], "pendingCoverage": [], "modelAliases": { "step:fixture-a": "fixture-kimi-alpha", "step:fixture-b": "fixture-kimi-beta" }, "totalOutputTokens": 30 }
+        },
+        { "rescan": true, "observedAtMs": 3470 }
+      ]
+    }
+  ],
+  "expected": {
+    "events": [
+      { "key": "step:fixture-a", "outputTokens": 10, "modelAlias": "fixture-kimi-alpha" },
+      { "key": "step:fixture-b", "outputTokens": 20, "modelAlias": "fixture-kimi-beta" }
+    ],
+    "totalOutputTokens": 30,
+    "pendingRecords": [{ "file": "unbound.wire.jsonl", "lines": [1, 2], "reason": "missing-turn-and-response-identity" }]
+  },
+  "clientEvidence": {
+    "usage": "unverified",
+    "cacheSemantics": "unverified",
+    "completionTiming": "unverified",
+    "activityVisibility": "unverified",
+    "preTerminalOutput": "unverified",
+    "parentChildOwnership": "unverified"
+  },
+  "assumptions": [
+    "仅为 M0 合成输入，供后续 AC1-02 与父子活动分支回放；AC0-01/02 未做真实客户端取证。设计提到 step.end、usage.record 和 llmStreamDurationMs，但事件信封、字段层级、turn/开始/关闭的拼写、配对分流、ID 及阶段语义均非经验证的客户端格式。",
+    "JSONL 提供本场景的源时间、阶段标记、输出、时长和别名；inputs 提供按行定位的合成作用域、父子归属、配对与封闭覆盖事实。行号只是定位，不是逻辑键；这些注入事实不是原生字段或生产 Adapter 的兜底。",
+    "旧 turn 的 30 是两子响应在同一封闭范围内的旧汇总，不是父另一次生成。unbound 的两行仅数值、时间和形状相同，无可信响应标识或 turn 归属，既不能证明覆盖，也不能证明是独立增量；换账后仍待定。",
+    "usage.record 故意重复报输出；只按合成 modelLink 提供别名，可先于或晚于终态，不贡献任何 Token，不构成覆盖证据或新完成。缺报的桶、阶段用量或计时不补零。",
+    "read 以一批投递列出的完整行（1 起算）；未读行及其输入关联此前不可用。restart 预期从已提交状态恢复，越过待定记录须已同批持久化最小证据。rescan 只重投本 run 已见的全集，末态按 expected 对账。",
+    "expect 是未来提交点的断言，不是已有解析结果：覆盖未证时保留兜底且不加正式事件；证明到齐时同批撤旧加两条，不能出现半套。晚到配对只补已有键的别名。",
+    "observedAtMs 是合成读取时钟，与 JSONL 源时间分开。并发观察点只证明两子活跃，均没有终态前可比较的输出计数，应各显示 —；父不列生成行。其余补证不冒充实时样本；合成时长也不证明真实完成计时或刷盘顺序。"
+  ]
+}

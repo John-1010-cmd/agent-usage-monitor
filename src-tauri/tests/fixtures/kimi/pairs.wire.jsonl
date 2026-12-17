@@ -1,0 +1,2 @@
+{"type":"usage.record","timestamp":"2025-01-01T00:00:03.100Z","payload":{"model":"fixture-kimi-alpha","usage":{"output_tokens":10}}}
+{"type":"usage.record","timestamp":"2025-01-01T00:00:03.200Z","payload":{"model":"fixture-kimi-beta","usage":{"output_tokens":20}}}

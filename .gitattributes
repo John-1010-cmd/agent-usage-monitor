@@ -1,0 +1,2 @@
+src-tauri/tests/fixtures/**/*.jsonl text eol=lf
+src-tauri/tests/fixtures/ledger/ac1-05.json text eol=lf

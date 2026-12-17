@@ -1,0 +1,2 @@
+{"type":"step.end","timestamp":"2025-01-01T00:00:03.100Z","payload":{"usage":{"output_tokens":10},"llmStreamDurationMs":900}}
+{"type":"step.end","timestamp":"2025-01-01T00:00:03.200Z","payload":{"usage":{"output_tokens":20},"llmStreamDurationMs":1300}}

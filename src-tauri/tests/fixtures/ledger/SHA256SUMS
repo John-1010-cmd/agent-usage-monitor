@@ -1,0 +1,7 @@
+e0f0b19df31321be4ea5c178a7fe5abf9139d5df8e1ebdebdea0472b93c3b59c  src-tauri/tests/fixtures/ledger/ac1-05.json
+fa840e9e29238686bd4fad82f047d4ebd0995cea5a31796962e4c30f22e35414  src-tauri/tests/fixtures/ac1-01/rollout.jsonl
+6fcf1e06229149a76b2022f9941bb75412bc6ed8e4e56edeefc12d8d2d57467f  src-tauri/tests/fixtures/ac1-01/wire.jsonl
+594736b3855620329658c22947e5dde522b35cebdc358360995412d75d6824f6  src-tauri/tests/fixtures/kimi-nested/wire.jsonl
+4e19a8613f24ee288d97ddcf95e1dd8a57db03016e6ed0cd469d3cc0bcba8f53  src-tauri/tests/fixtures/codex-meters/rollout.jsonl
+dd5b0be052ab0161e728c571a9b867ee622dfba52b527d64b1fb105f447567f4  src-tauri/tests/fixtures/preview/wire.jsonl
+7633b165ff1e49f81e2a7c6c357e6b3bd5674052f7ae090c6654dc3cb8fd259c  src-tauri/tests/fixtures/preview/rollout.jsonl

@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "notes": [
+    "每条记录对应一个来源、一个客户端版本和一个平台；现有 null 版本是未完成受控观察的占位，不代表所有版本。observation 只登记按版本、原路由的 AC0-01/02 授权与实测。Kimi、Codex 分别获准的结构抽样与限量聚合核验只作 fieldClues，不代表后续访问、历史导入或能力放行授权。",
+    "observation.status 为 not_observed / observed，authorization 为 not_authorized / authorized。已观察需填实际 clientVersion、platform、获授权的 authorizedScope、YYYY-MM-DD 日期 date、观察者 observer 及未改动的 originalRoute 类别，不填地址。",
+    "historicalUsage、parentChildAttribution、liveSpeed 的 status 为 unverified / supported / unsupported；completionTiming 为 unverified / measured / estimated / unsupported；实时两个子状态为 unverified / verified / unsupported。reason 和 fallback 均须说明。未观察只能标 unverified，不能把缺证据说成不支持。",
+    "每项已下结论的能力（含实时子结论）须有 observation.sampleCoverage 下的本项 {n,N}，1 ≤ n ≤ N，n 为支撑结论的观察数，N 为本项所观察的样本总数；其 release 项的 evidence 须写同源同版同平台的 source、clientVersion、platform、kind: authorized_original_route 和非空 summary。仅附授权观察的聚合摘要，不以合成回放代替。",
+    "历史 supported 另填已证用量字段名列表 evidence.usageFields 和缓存包含关系 evidence.cacheSemantics（未知明确注明）；父子 supported 另填 evidence.identityBasis、evidence.replayBasis，摘要说明归属与重放依据。计时 measured 的 evidence.timingBasis 是 source_duration / source_timestamps，estimated 是 session_timeline，summary 说明生成区间及与等待的区别。用量不依赖计时放行。",
+    "实时 supported 要求 activityBeforeTerminal、outputCountsBeforeTerminal 均为 verified；实时 unsupported 至少一项为 unsupported。verified 子项用 evidence.readMode: online_follow 并记录 terminal 的匿名 responseAlias、sourceTimeMs；活跃 evidence.activity 记录同响应的 responseAlias 和首次读到的 firstReadTimeMs。",
+    "计数 verified 的 evidence.counts 至少两点，逐点记录同响应 responseAlias、同一连续段 counterSegment、严格递增的 sourceTimeMs、不回退的 cumulativeOutputTokens、实际首次读到的 firstReadTimeMs。时间都用同一基准的相对毫秒；计数首次读取不早于其源时间，活跃和计数均须在终态发生前已读到。历史补扫、mtime 和终态后回看不算。",
+    "只登记最少聚合事实、确有依据的降级和匿名代号；不用真实响应 ID、会话样本、路径、正文或凭据。CLI 只核对结构与内部一致性，不能证明填写者是否真的实施了授权观察。"
+  ],
+  "records": [
+    {
+      "source": "kimi",
+      "client": "Kimi Code Desktop",
+      "clientVersion": null,
+      "platform": null,
+      "observation": {
+        "authorization": "not_authorized",
+        "status": "not_observed",
+        "date": null,
+        "observer": null,
+        "authorizedScope": null,
+        "sampleCoverage": null
+      },
+      "originalRoute": "按设计保留现有 CLI Proxy API，不改地址或调用链路；不连接代理管理接口。结构抽样和聚合核验均未验证路由。",
+      "fieldClues": {
+        "references": ["docs/design/standalone-usage-design.md:59-69", "docs/implementation/standalone-usage-plan.md:47", "docs/implementation/standalone-usage-plan.md#m0-meter-check"],
+        "localFormat": "会话 wire.jsonl 是设计候选；共享布局不能据以区分 Desktop 与 CLI。",
+        "usage": "单文件限量核验：context.append_loop_event 中的 step.end 与顶层 usage.record 各 75 条，均见 inputOther、inputCacheRead、output。两类各 73/75 读缓存大于 inputOther，不按含缓存的总输入解释，新增输入语义待证。各 75/75 命中 inputCacheWrite 或 inputCacheCreation，未区分名称或是否非零。",
+        "timing": "两类 time 的数量级各 75/75 符合 Unix 毫秒假设；74/74 可比的 event.llmStreamDurationMs 为正且不超过起止间隔。未证明单位、生成区间或终态前可读性。",
+        "identity": "步骤的 agentId、event.turnId、event.messageId、event.uuid 组合 75/75 完整且互异。同段同智能体三项同量有 74/75 组唯一候选，时间相同 0/75，同量正向相邻的 74 对中仅 54 对在一秒内。不能据此绑定 usage.record 的模型或证明重放稳定性。"
+      },
+      "hypotheses": [
+        "合成关联可为跨批配对和同一 turn 的完整步骤覆盖提供证据；正式事件是否可替换兜底要由规则判定，等和不证明覆盖。",
+        "父任务等待或转交不等于新生成；合成并发可隔离不同响应，实际父子关系与稳定键仍待证。"
+      ],
+      "manualEvidenceNeeded": {
+        "usage": "另获授权后用原路由普通任务核对四桶：区分两个写缓存候选名及其含义，确认 inputOther 与各缓存桶的包含关系、模型提示的唯一配对依据、旧格式覆盖和样本 n/N；不保留原始行。",
+        "completionTiming": "核对生成起止与候选时长的语义，分开记录流式生成、总耗时和首字等待；标注直接计时、会话估算或不支持的证据。",
+        "beforeTerminal": "分开记录开始、中间、终态的源时间与相对可读时间；尝试证实同一响应在终态前已读到至少两点可比、带源时间戳的输出计数。",
+        "parentChildAttribution": "观察并发子任务、父等待和父独立生成；核对稳定键、跨批配对与旧 turn 覆盖，区别转交、重放与新调用。"
+      },
+      "release": {
+        "historicalUsage": {
+          "status": "unverified",
+          "reason": "未证实版本用量字段、缓存含义或重复计量关系。",
+          "fallback": "仅放行可证用量；缺桶留未知。正式步骤覆盖不清时不替换旧兜底，也不叠加疑似重叠的量。"
+        },
+        "completionTiming": {
+          "status": "unverified",
+          "reason": "未证实流式时长可归给同一完成步骤，或任何估算区间可靠。",
+          "fallback": "无可靠生成区间不填计时，不影响已证用量；可信会话推算须单独标估算。"
+        },
+        "liveSpeed": {
+          "status": "unverified",
+          "activityBeforeTerminal": "unverified",
+          "outputCountsBeforeTerminal": "unverified",
+          "reason": "未证实终态前活跃可见性或同响应计数的可读时序。",
+          "fallback": "可证活跃而无合格计数用 —；终态前不可观测则不建行。补读与文件修改时间不算实时。"
+        },
+        "parentChildAttribution": {
+          "status": "unverified",
+          "reason": "未证实步骤、模型配对或父子归属能稳定重放。",
+          "fallback": "可证独立但无法分配的量留在已知会话未归属；重叠不明先隔离，不按子任务数分摊。"
+        }
+      }
+    },
+    {
+      "source": "codex",
+      "client": "Codex Desktop",
+      "clientVersion": null,
+      "platform": null,
+      "observation": {
+        "authorization": "not_authorized",
+        "status": "not_observed",
+        "date": null,
+        "observer": null,
+        "authorizedScope": null,
+        "sampleCoverage": null
+      },
+      "originalRoute": "按设计维持官方直连，不代理、不改地址。结构抽样和聚合核验均未验证路由。",
+      "fieldClues": {
+        "references": ["docs/design/standalone-usage-design.md:59-69", "docs/implementation/standalone-usage-plan.md:48", "docs/implementation/standalone-usage-plan.md#m0-meter-check"],
+        "localFormat": "设计候选是 sessions 与 archived_sessions 中的 rollout JSONL。",
+        "usage": "单文件限量核验：token_count 的 last_token_usage、total_token_usage 及 payload.usage、payload.token_usage 分别 53/53、53/53、52/52、6/6 满足总量等于输入加输出、缓存读不超过输入、推理不超过输出。52/52 相邻可比累计的五项差分等于本次量，不重复加，首条不从零做差。",
+        "timing": "限量核验中四类计量均见带时区的 timestamp。先前结构抽样另见 task_complete 的 duration_ms、time_to_first_token_ms，未证明单响应生成时长或终态前可读。",
+        "identity": "usage 的 52 个响应标识互异，52/52 五项数值能唯一匹配本次量，未在本次量上核对到对应 response_id。token_usage 的 6 个标识与 usage 无交集，五项数值与 usage、本次量均匹配 0/6，单列待核对。结构抽样另见 forked_from_id，未证分叉归属。"
+      },
+      "hypotheses": [
+        "合成输入的关联和连续性可支撑累计差分、晚到父基线和归档重投；连续性不能由相邻行或相同用量猜定。",
+        "若证实同口径区间包含已记响应，可推导非重叠的线程余量；余量不等于新增响应。"
+      ],
+      "manualEvidenceNeeded": {
+        "usage": "另获授权后从直连任务登记累计和单响应配对、各桶和推理包含关系、样本 n/N；追查独有 token_usage 的来源、归属及覆盖关系，验证断段、回退或分叉后能否证明连续。",
+        "completionTiming": "比对会话起止与实际生成阶段，排除工具执行和等待，记录可用的直接时长或可信估算依据。",
+        "beforeTerminal": "分别记录生成前、中、后的源时间与相对可读时间；区分响应计数与回合计数，核对终态前是否能按同一响应读取可比计数。",
+        "parentChildAttribution": "观察普通并发与分叉样本；确认父基线、继承段、独立后缀以及归档、续写、重复投递和同值异键如何区分。"
+      },
+      "release": {
+        "historicalUsage": {
+          "status": "unverified",
+          "reason": "未证实该版本的累计、单响应、缓存语义和配对方式。",
+          "fallback": "仅记可证新量、缺字段留未知。失去连续性不跨段做差，累计与响应重叠不明先隔离。"
+        },
+        "completionTiming": {
+          "status": "unverified",
+          "reason": "目前没有可确认的生成区间或直接生成时长。",
+          "fallback": "可信会话推算只能标估算；无法排除工具或等待则不填，不影响已证用量。"
+        },
+        "liveSpeed": {
+          "status": "unverified",
+          "activityBeforeTerminal": "unverified",
+          "outputCountsBeforeTerminal": "unverified",
+          "reason": "未证实终态前同响应活跃、计数及刷盘可见性。",
+          "fallback": "可证活跃但无合格计数用 —；终态前不可观测则不建行，不拿回合计数或补扫冒充。"
+        },
+        "parentChildAttribution": {
+          "status": "unverified",
+          "reason": "未证实父重放前缀、分叉基线及子独立量的识别依据。",
+          "fallback": "父基线不明时暂缓依赖区间，不把继承累计当新量；仅记可证不重叠的新后缀或线程余量。"
+        }
+      }
+    },
+    {
+      "source": "claude",
+      "client": "Claude Code",
+      "clientVersion": null,
+      "platform": null,
+      "observation": {
+        "authorization": "not_authorized",
+        "status": "not_observed",
+        "date": null,
+        "observer": null,
+        "authorizedScope": null,
+        "sampleCoverage": null
+      },
+      "originalRoute": "按设计保持既有调用与 Claude Code 配置，不切换路由。尚未观测。",
+      "fieldClues": {
+        "references": ["docs/design/standalone-usage-design.md:59-69", "docs/implementation/standalone-usage-plan.md:49"],
+        "localFormat": "设计候选是 projects 下主会话、子代理及可用时的 workflow JSONL。",
+        "usage": "设计拟区分新增输入、缓存读取、缓存写入与输出；待证实缺报、部分量、最终量及四桶是否独立。",
+        "timing": "未有已确认的输出起止、同响应时长或终态前计数；不把会话总时长当生成。",
+        "identity": "message.id 是设计中的同记录键线索。阶段、修订顺序与父子关系需要独立证据，不假定存在同名字段。"
+      },
+      "hypotheses": [
+        "合成阶段与关联证据可以分别模拟乱序修订和晚到补证；逐字段收敛不是按到达顺序覆盖，缺报不清零。",
+        "父会话转录子结果不必然是新响应；仅缓存终态可有用量但不能据此虚构生成或 HTTP 成功。"
+      ],
+      "manualEvidenceNeeded": {
+        "usage": "获授权后记录各桶的样本 n/N、缺报与真零、部分至最终、仅输入或缓存样本；核对逐字段修订能否辨认。",
+        "completionTiming": "核对响应的生成区间、计时字段或能否从会话推算，排除工具等待与转录时长。",
+        "beforeTerminal": "按生成前、中、后记录源时间与相对可读时间；验证同一响应终态前的活跃可见性、可比输出计数和源时间戳。",
+        "parentChildAttribution": "分别观察主会话与并发子代理，可用时补 workflow 覆盖；核对 message.id 的作用域、可信阶段与修订、转录和重复记录。"
+      },
+      "release": {
+        "historicalUsage": {
+          "status": "unverified",
+          "reason": "未证实该版本字段语义、稳定消息键及阶段/修订证据。",
+          "fallback": "只记已证桶，缺报不归零、不抹既有值。已证仅输入或缓存的用量也保留；关联或重叠不明先延期。"
+        },
+        "completionTiming": {
+          "status": "unverified",
+          "reason": "缺少同一响应的可信输出时点或时长证据。",
+          "fallback": "不填无依据的计时、不丢已证用量；仅可信会话推算可标估算。"
+        },
+        "liveSpeed": {
+          "status": "unverified",
+          "activityBeforeTerminal": "unverified",
+          "outputCountsBeforeTerminal": "unverified",
+          "reason": "未证实终态前活跃、同响应计数和可读时机。",
+          "fallback": "可证活跃但无合格计数用 —；终态前不可观测则不建行，不从修改时间或正文猜测速。"
+        },
+        "parentChildAttribution": {
+          "status": "unverified",
+          "reason": "未证实主会话、子代理与 workflow 的归属及重放关系。",
+          "fallback": "没有证据不造父子关系；仅归入可证范围，不能排除重叠则先隔离。"
+        }
+      }
+    }
+  ]
+}

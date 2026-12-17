@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "id": "claude-ac1-04-field-convergence",
+  "source": "claude",
+  "synthetic": true,
+  "clientVersion": null,
+  "files": ["snapshots.jsonl", "partial.jsonl", "late-evidence.jsonl"],
+  "sha256": {
+    "snapshots.jsonl": "27e3cdf160f1d3bcb8ddcd9adad9b784af36da3ac53cf1c52197dadc4ff9fdce",
+    "partial.jsonl": "76881d6271d54da013464a9a8980c7b64b35843b1e2867322f989c5a363f0697",
+    "late-evidence.jsonl": "f6974f89b07e4d83a11473b61e9885434a92aba107381144a89180f15bc6c74f"
+  },
+  "evidence": {
+    "revisions": [
+      {"file": "snapshots.jsonl", "line": 3, "revision": 1, "stage": "partial"},
+      {"file": "partial.jsonl", "line": 1, "revision": 2, "stage": "partial"},
+      {"file": "snapshots.jsonl", "line": 2, "revision": 3, "stage": "terminal"},
+      {"file": "late-evidence.jsonl", "line": 2, "revision": 3, "stage": "terminal"},
+      {"file": "snapshots.jsonl", "line": 4, "revision": 1, "stage": "terminal"},
+      {"file": "snapshots.jsonl", "line": 1, "revision": 1, "stage": "terminal"}
+    ],
+    "associations": [
+      {
+        "id": "unlinked-usage",
+        "fragment": {"file": "snapshots.jsonl", "line": 1},
+        "proof": {"file": "late-evidence.jsonl", "line": 1},
+        "matchField": "requestId",
+        "keyField": "message.id"
+      }
+    ]
+  },
+  "runs": [
+    {
+      "id": "partial-first",
+      "steps": [
+        {
+          "read": {"file": "partial.jsonl", "lines": [1]},
+          "expect": {"eventCount": 1, "pending": [], "events": [
+            {"key": "msg_fixture_merge", "stage": "partial", "revision": 2, "newInputTokens": 10, "cacheReadTokens": 8}
+          ]}
+        },
+        {
+          "read": {"file": "snapshots.jsonl", "lines": [1, 2]},
+          "expect": {"eventCount": 1, "pending": ["unlinked-usage"], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+          ]}
+        },
+        {
+          "restart": true,
+          "expect": {"eventCount": 1, "pending": ["unlinked-usage"], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "late-evidence.jsonl", "lines": [1]},
+          "expect": {"eventCount": 2, "pending": [], "events": [
+            {"key": "msg_fixture_independent", "stage": "terminal", "revision": 1, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "snapshots.jsonl", "lines": [3, 4]},
+          "expect": {"eventCount": 3, "pending": [], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7},
+            {"key": "msg_fixture_cache", "stage": "terminal", "revision": 1, "newInputTokens": 0, "cacheReadTokens": 8, "cacheWriteTokens": 0, "outputTokens": 0, "httpStatus": null}
+          ]}
+        },
+        {
+          "read": {"file": "late-evidence.jsonl", "lines": [2]},
+          "expect": {"eventCount": 3, "pending": [], "totalOutputTokens": 14}
+        },
+        {"rescan": true}
+      ]
+    },
+    {
+      "id": "terminal-first",
+      "steps": [
+        {
+          "read": {"file": "snapshots.jsonl", "lines": [1, 2]},
+          "expect": {"eventCount": 1, "pending": ["unlinked-usage"], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "snapshots.jsonl", "lines": [3]},
+          "expect": {"eventCount": 1, "pending": ["unlinked-usage"], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "cacheReadTokens": 3, "outputTokens": 7}
+          ]}
+        },
+        {
+          "restart": true,
+          "expect": {"eventCount": 1, "pending": ["unlinked-usage"], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "cacheReadTokens": 3, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "late-evidence.jsonl", "lines": [1]},
+          "expect": {"eventCount": 2, "pending": [], "events": [
+            {"key": "msg_fixture_independent", "stage": "terminal", "revision": 1, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "partial.jsonl", "lines": [1]},
+          "expect": {"eventCount": 2, "pending": [], "events": [
+            {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+          ]}
+        },
+        {
+          "read": {"file": "snapshots.jsonl", "lines": [4]},
+          "expect": {"eventCount": 3, "pending": [], "events": [
+            {"key": "msg_fixture_cache", "stage": "terminal", "revision": 1, "newInputTokens": 0, "cacheReadTokens": 8, "cacheWriteTokens": 0, "outputTokens": 0, "httpStatus": null}
+          ]}
+        },
+        {
+          "read": {"file": "late-evidence.jsonl", "lines": [2]},
+          "expect": {"eventCount": 3, "pending": [], "totalOutputTokens": 14}
+        },
+        {"rescan": true}
+      ]
+    }
+  ],
+  "expected": {
+    "events": [
+      {"key": "msg_fixture_merge", "stage": "terminal", "revision": 3, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7},
+      {"key": "msg_fixture_cache", "stage": "terminal", "revision": 1, "newInputTokens": 0, "cacheReadTokens": 8, "cacheWriteTokens": 0, "outputTokens": 0, "httpStatus": null},
+      {"key": "msg_fixture_independent", "stage": "terminal", "revision": 1, "newInputTokens": 10, "cacheReadTokens": 8, "outputTokens": 7}
+    ],
+    "totalOutputTokens": 14,
+    "pending": []
+  },
+  "assumptions": [
+    "JSONL 是合成样式，不是客户端样本。按计划用 message.id 作源内身份；本夹具约定 message.usage 的 input_tokens / cache_read_input_tokens / cache_creation_input_tokens / output_tokens 分别是新增输入 / 缓存读 / 缓存写 / 输出，原生字段和口径仍待取证。",
+    "evidence.revisions 是仅供复放的可信阶段和修订输入。逐字段预期由 r2 给出新增与缓存读，由 r3 给出输出，缓存写从未报告。两条独立消息刻意同模型、同时间、同四桶；不以时间戳、行号、读取顺序或值相等推断修订或身份。终态不等于 HTTP 成功，也不提供计时或实时可读证据。",
+    "属于 unlinked-usage 的两行只有在 proof 到达且 requestId 按本夹具约定相等时才关联，键取 proof 的 message.id；proof 本身无用量。requestId 的真实可用性和关联语义未验证，不可把预载 sidecar 当作已读到 proof。",
+    "read 仅投递指定的完整行，行号从 1 起。复放假设无写失败，片段的游标只能在待定证据同批持久化时确认；restart 保留已提交游标与待定证据，丢弃内存暂存。proof 到达即可触发重试，不重读或追加片段；末尾 rescan 重扫同一原始集合。",
+    "steps.expect 是步骤完成后的检查点，events 仅列出需逐键核对的行，eventCount 则核对全账条数。expected 使用无序的全账事件集；缺列的四桶为未知，显式零来自原始记录，totalOutputTokens 只合计已知输出。",
+    "clientVersion 未验证。客户端主会话、子代理或 workflow 的归属和刷盘时序、完成计时与终态前计数均未观测，不以此夹具放行 AC0-01/02。"
+  ]
+}

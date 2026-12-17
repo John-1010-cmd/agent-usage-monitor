@@ -1,0 +1,5 @@
+{"timestamp":"2000-01-05T00:00:00.000Z","type":"session_meta","payload":{"id":"synthetic-overlap-thread"}}
+{"timestamp":"2000-01-05T00:00:01.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":100}},"rate_limits":null}}
+{"timestamp":"2000-01-05T00:00:02.000Z","type":"response.completed","response":{"id":"resp_synthetic_overlap_a","status":"completed","model":"synthetic-codex","usage":{"input_tokens":25,"input_tokens_details":{"cached_tokens":0},"output_tokens":10,"output_tokens_details":{"reasoning_tokens":2},"total_tokens":35}}}
+{"timestamp":"2000-01-05T00:00:03.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":130}},"rate_limits":null}}
+{"timestamp":"2000-01-05T00:00:04.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":90},"last_token_usage":{"output_tokens":5}},"rate_limits":null}}

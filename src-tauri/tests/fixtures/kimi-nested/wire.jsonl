@@ -1,0 +1,3 @@
+{"type":"context.append_loop_event","time":1735689600000,"agentId":"demo-worker","event":{"type":"step.begin","turnId":"turn-demo","uuid":"begin-demo"}}
+{"type":"context.append_loop_event","time":1735689602123,"agentId":"demo-worker","event":{"type":"step.end","uuid":"end-demo","turnId":"turn-demo","messageId":"message-demo","llmStreamDurationMs":1500,"usage":{"inputOther":36,"inputCacheRead":12,"output":18}}}
+{"type":"usage.record","time":1735689602200,"agentId":"demo-worker","model":"synthetic-loop","usage":{"inputOther":36,"inputCacheRead":12,"output":18}}

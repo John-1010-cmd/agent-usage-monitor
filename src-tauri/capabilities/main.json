@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "The packaged main window can read history, local sync times and a built-in synthetic preview.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-read-dashboard", "allow-read-sync-status", "allow-read-sample-preview"]
+}

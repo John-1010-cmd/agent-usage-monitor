@@ -1,0 +1,4 @@
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","requestId":"req_fixture_link","message":{"model":"fixture-model","usage":{"input_tokens":10,"cache_read_input_tokens":8,"output_tokens":7}}}
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","message":{"id":"msg_fixture_merge","model":"fixture-model","usage":{"output_tokens":7}}}
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","message":{"id":"msg_fixture_merge","model":"fixture-model","usage":{"cache_read_input_tokens":3,"output_tokens":2}}}
+{"type":"assistant","timestamp":"2025-01-01T00:00:00.000Z","message":{"id":"msg_fixture_cache","model":"fixture-model","usage":{"input_tokens":0,"cache_read_input_tokens":8,"cache_creation_input_tokens":0,"output_tokens":0}}}

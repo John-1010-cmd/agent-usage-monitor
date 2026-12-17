@@ -1,0 +1,4 @@
+{"type":"session_meta","payload":{"id":"synthetic-crash-thread"}}
+{"type":"event_msg","timestamp":"2025-01-01T00:00:03Z","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":90}}}}
+{"type":"response.completed","timestamp":"2025-01-01T00:00:03Z","response":{"id":"synthetic-response-c","status":"completed","model":"fixture-model","usage":{"output_tokens":90}}}
+{"type":"event_msg","timestamp":"2025-01-01T00:00:03Z","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":90}}}}
