@@ -1,11 +1,15 @@
 //! One local sync of explicitly selected files; this module never discovers paths or opens a ledger.
+mod deadline;
+pub(crate) use deadline::{Deadline, Permit};
 use std::{
+    cell::RefCell,
     io,
+    sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
-    claude, codex,
+    antigravity, claude, codex,
     kimi::{
         self, SyncError,
         wire_file::{Receipt, Window},
@@ -18,13 +22,28 @@ pub enum Source {
     Kimi,
     Codex,
     Claude,
+    AntigravityApp,
+    AntigravityIde,
 }
 impl Source {
+    pub const ALL: [Self; 5] = [
+        Self::Kimi,
+        Self::Codex,
+        Self::Claude,
+        Self::AntigravityApp,
+        Self::AntigravityIde,
+    ];
+
+    pub(crate) fn is_antigravity(self) -> bool {
+        matches!(self, Self::AntigravityApp | Self::AntigravityIde)
+    }
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Kimi => "kimi",
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::AntigravityApp => "antigravity_app",
+            Self::AntigravityIde => "antigravity_ide",
         }
     }
 }
@@ -37,6 +56,18 @@ pub struct SelectedFile<'a> {
     source: Source,
     pub(crate) stream: &'a str,
     read: Box<ReadFile<'a>>,
+    pub(crate) control: Option<Control<'a>>,
+}
+
+pub(crate) struct Control<'a> {
+    pub allow_success: bool,
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a RefCell<dyn FnMut(Source, u64, u64, bool) + 'a>,
+}
+impl Control<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
 }
 impl<'a> SelectedFile<'a> {
     pub(crate) fn source(&self) -> Source {
@@ -63,6 +94,7 @@ impl<'a> SelectedFile<'a> {
         Self {
             source,
             stream,
+            control: None,
             read: Box::new(|_, _| Err(SyncError::Input(io::ErrorKind::Unsupported.into()))),
         }
     }
@@ -98,6 +130,18 @@ impl<'a> SelectedFile<'a> {
         })
     }
 
+    pub(crate) fn alpha_kimi(
+        input: kimi::WireInput<'a>,
+        mut bind: impl FnMut(&[u8]) -> Option<kimi::Binding> + 'a,
+    ) -> Self {
+        Self {
+            source: Source::Kimi,
+            stream: input.stream,
+            control: None,
+            read: Box::new(move |db, w| input.sync_alpha(db, w, &mut bind)),
+        }
+    }
+
     pub fn kimi(
         input: kimi::WireInput<'a>,
         mut bind: impl FnMut(u64, kimi::Kind) -> Option<kimi::Binding> + 'a,
@@ -105,6 +149,7 @@ impl<'a> SelectedFile<'a> {
         Self {
             source: Source::Kimi,
             stream: input.stream,
+            control: None,
             read: Box::new(move |db, w| kimi::sync_batch(db, input, w, &mut bind)),
         }
     }
@@ -117,11 +162,51 @@ impl<'a> SelectedFile<'a> {
         Self {
             source: Source::Kimi,
             stream: input.stream,
+            control: None,
             read: Box::new(move |db, w| {
                 kimi::nested::sync_batch(db, input, w, profile, &mut evidence)
             }),
         }
     }
+    pub(crate) fn alpha_codex(
+        input: codex::Input<'a>,
+        mut bind: impl FnMut(&str, Option<&str>) -> Result<Option<codex::Binding>, SyncError> + 'a,
+    ) -> Self {
+        Self {
+            source: Source::Codex,
+            stream: input.stream,
+            control: None,
+            read: Box::new(move |db, w| input.sync_alpha(db, w, &mut bind)),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn reviewed_kimi(
+        input: kimi::WireInput<'a>,
+        mut decode: impl FnMut(&str) -> Option<kimi::Fact> + 'a,
+    ) -> Self {
+        Self {
+            source: Source::Kimi,
+            stream: input.stream,
+            control: None,
+            read: Box::new(move |db, w| kimi::nested::sync_reviewed(db, input, w, &mut decode)),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn reviewed_codex(
+        input: codex::Input<'a>,
+        auxiliary_only: bool,
+        mut bind: impl FnMut(&str, Option<&str>) -> Result<Option<codex::Binding>, SyncError> + 'a,
+    ) -> Self {
+        Self {
+            source: Source::Codex,
+            stream: input.stream,
+            control: None,
+            read: Box::new(move |db, w| input.sync_reviewed(db, w, auxiliary_only, &mut bind)),
+        }
+    }
+
     pub fn codex(
         input: codex::Input<'a>,
         mut bind: impl FnMut(u64) -> Option<codex::Binding> + 'a,
@@ -129,7 +214,24 @@ impl<'a> SelectedFile<'a> {
         Self {
             source: Source::Codex,
             stream: input.stream,
+            control: None,
             read: Box::new(move |db, w| codex::sync_batch(db, input, w, &mut bind)),
+        }
+    }
+    /// Only independently attested, explicitly synthetic response records.
+    /// This never infers an App/IDE version or permission from a transcript.
+    pub fn antigravity(
+        input: antigravity::Input<'a>,
+        mut bind: impl FnMut(u64) -> Option<antigravity::Binding> + 'a,
+    ) -> Self {
+        if !input.source.is_antigravity() {
+            return Self::unsupported(input.source, input.stream);
+        }
+        Self {
+            source: input.source,
+            stream: input.stream,
+            control: None,
+            read: Box::new(move |db, w| antigravity::sync_batch(db, input, w, &mut bind)),
         }
     }
     pub fn claude(
@@ -139,6 +241,7 @@ impl<'a> SelectedFile<'a> {
         Self {
             source: Source::Claude,
             stream: input.stream,
+            control: None,
             read: Box::new(move |db, w| claude::sync_batch(db, input, w, &mut bind)),
         }
     }
@@ -151,6 +254,7 @@ pub enum Failure {
     InvalidSelection,
     DuplicateStream,
     PreviewLimit,
+    PreviewExpired,
     Cancelled,
     FileChanged,
     InvalidData,
@@ -198,6 +302,7 @@ pub(crate) fn reason(err: SyncError) -> Failure {
                     _ => Failure::LedgerFailed,
                 },
                 PreviewLimit => Failure::PreviewLimit,
+                GrantExpired => Failure::Cancelled,
                 PreviewConflict
                 | CursorConflict { .. }
                 | SourceRevisionConflict { .. }
@@ -304,6 +409,8 @@ pub struct Report {
     pub kimi: SourceReport,
     pub codex: SourceReport,
     pub claude: SourceReport,
+    pub antigravity_app: SourceReport,
+    pub antigravity_ide: SourceReport,
 }
 impl Report {
     fn source(&mut self, source: Source) -> &mut SourceReport {
@@ -311,6 +418,8 @@ impl Report {
             Source::Kimi => &mut self.kimi,
             Source::Codex => &mut self.codex,
             Source::Claude => &mut self.claude,
+            Source::AntigravityApp => &mut self.antigravity_app,
+            Source::AntigravityIde => &mut self.antigravity_ide,
         }
     }
 }
@@ -395,6 +504,16 @@ pub(crate) fn run_once(
     clock: impl FnOnce() -> SystemTime,
     observations: &mut [crate::recent::Observation],
 ) -> Report {
+    run_permitted(ledger, files, clock, observations, None)
+}
+
+pub(crate) fn run_permitted(
+    ledger: &Ledger,
+    files: &mut [SelectedFile<'_>],
+    clock: impl FnOnce() -> SystemTime,
+    observations: &mut [crate::recent::Observation],
+    permit: Option<Permit<'_>>,
+) -> Report {
     let mut entries: Vec<_> = (0..files.len()).map(FileReport::new).collect();
     let duplicates = duplicate_streams(files);
     let mut queue = std::collections::VecDeque::new();
@@ -408,16 +527,37 @@ pub(crate) fn run_once(
         }
     }
     while let Some(i) = queue.pop_front() {
+        let file = &mut files[i];
+        let entry = &mut entries[i];
+        if file.control.as_ref().is_some_and(Control::cancelled)
+            || permit.is_some_and(|p| !p.valid())
+        {
+            entry.outcome = Outcome::Failed(Failure::Cancelled);
+            continue;
+        }
         let window = Window {
+            permit,
             recent: observations
                 .get_mut(i)
-                .filter(|_| files[i].source == Source::Kimi),
+                .filter(|_| file.source == Source::Kimi),
             ..Window::default()
         };
-        match entries[i].advance(ledger, &mut files[i], window) {
-            Ok(true) => queue.push_back(i),
-            Ok(false) => (),
-            Err(err) => entries[i].outcome = Outcome::Failed(reason(err)),
+        let before = (entry.confirmed_lines, entry.flagged_lines);
+        match entry.advance(ledger, file, window) {
+            Ok(more) => {
+                if let Some(control) = &file.control {
+                    (control.progress.borrow_mut())(
+                        file.source,
+                        entry.confirmed_lines - before.0,
+                        entry.flagged_lines - before.1,
+                        !more && entry.outcome == Outcome::ReadThrough,
+                    );
+                }
+                if more {
+                    queue.push_back(i);
+                }
+            }
+            Err(err) => entry.outcome = Outcome::Failed(reason(err)),
         }
     }
     let mut report = Report::default();
@@ -425,12 +565,19 @@ pub(crate) fn run_once(
         report.source(file.source).files.push(entry);
     }
     let sample_clock = !observations.is_empty()
-        || [&report.kimi, &report.codex, &report.claude]
-            .iter()
-            .any(|r| r.status() == Status::ReadThrough);
+        || Source::ALL
+            .into_iter()
+            .any(|source| report.source(source).status() == Status::ReadThrough);
     let completed_at = sample_clock.then(|| milliseconds(clock()));
-    for source in [Source::Kimi, Source::Codex, Source::Claude] {
-        report.source(source).finish(ledger, source, completed_at);
+    for source in Source::ALL {
+        let complete = files.iter().filter(|f| f.source == source).all(|f| {
+            f.control
+                .as_ref()
+                .is_none_or(|c| c.allow_success && !c.cancelled())
+        });
+        report
+            .source(source)
+            .finish(ledger, source, completed_at.filter(|_| complete), permit);
     }
     report
 }
@@ -450,14 +597,20 @@ impl SourceReport {
         };
         let completed_at =
             (result.status() == Status::ReadThrough).then(|| milliseconds(SystemTime::now()));
-        result.finish(db, source, completed_at);
+        result.finish(db, source, completed_at, None);
         result
     }
 
-    fn finish(&mut self, db: &Ledger, source: Source, completed_at: Option<Result<i64, Failure>>) {
+    fn finish(
+        &mut self,
+        db: &Ledger,
+        source: Source,
+        completed_at: Option<Result<i64, Failure>>,
+        permit: Option<Permit<'_>>,
+    ) {
         if let Some(at) = completed_at.filter(|_| self.status() == Status::ReadThrough) {
             match at.and_then(|ms| {
-                db.record_sync_success(source, ms)
+                db.record_sync_success(source, ms, permit)
                     .map_err(|e| reason(SyncError::Ledger(e)))
             }) {
                 Ok(ms) => {

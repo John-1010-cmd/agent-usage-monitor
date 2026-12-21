@@ -3,9 +3,11 @@ use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 
 mod file;
+pub mod review;
 mod sample;
 mod scan;
-pub use file::{Change, FilePreview, file};
+pub use file::{Change, FilePreview, FilesPreview, ImportTotals, file, files, plan_import};
+pub(crate) use file::{MAX_IMPORT_BYTES, MAX_IMPORT_FILES, PreparedFile};
 pub use sample::{SamplePreview, sample};
 pub use scan::{
     MultiScanReport, ScanCoverage, ScanProgress, ScanReport, ScanTotals, ScannedFile,

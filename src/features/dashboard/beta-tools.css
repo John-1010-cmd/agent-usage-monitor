@@ -1,0 +1,70 @@
+.beta-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .8rem;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.beta-tools > section, .beta-tools > details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  background: var(--surface);
+}
+.beta-tools h3 { margin: 0; font-size: .94rem; }
+.beta-tools .beta-actions {
+  display: flex;
+  gap: .55rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.beta-tools button, .beta-tools select, .beta-tools input:not([type="checkbox"]) {
+  max-width: 100%;
+  padding: .45rem .75rem;
+  font: inherit;
+  border-radius: .5rem;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--surface);
+}
+.beta-tools button, .beta-tools summary { cursor: pointer; }
+.beta-tools button { width: fit-content; }
+.beta-tools button:hover:not(:disabled) { border-color: var(--accent); }
+.beta-tools button:disabled, .beta-tools select:disabled { cursor: not-allowed; color: var(--muted); background: var(--quiet); }
+.beta-tools button[aria-expanded="true"], #beta-import button:not(:disabled):is(#beta-preview, #beta-confirm, #beta-review, #beta-next) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--mark);
+}
+.beta-tools fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.beta-tools legend { font-weight: 600; margin-bottom: .5rem; }
+.beta-options {
+  display: grid;
+  gap: .65rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+.beta-options > label, :is(#beta-maintenance, #beta-history) .beta-options > section {
+  padding: .8rem;
+  background: var(--canvas);
+  border-radius: .6rem;
+  border: 1px solid var(--line);
+}
+.beta-options > label { display: flex; align-items: start; gap: .5rem; }
+.beta-options > label:has(:checked) { background: var(--accent-wash); border-color: var(--accent); }
+.beta-tools small { color: var(--muted); font-size: .8125rem; display: block; }
+.beta-tools input[type="checkbox"] { accent-color: var(--accent); flex: none; margin: .25rem 0; }
+.beta-tools progress { width: 100%; accent-color: var(--accent); }
+.beta-tools aside:not(.mac-sidebar), #beta-result {
+  padding: .8rem;
+  border-radius: .6rem;
+  color: var(--sample);
+  background: var(--sample-wash);
+}
+#beta-maintenance pre { white-space: pre-wrap; }
+:is(#beta-maintenance, #beta-history) .beta-options > section { display: flex; flex-direction: column; gap: .4rem; }
+#beta-maintenance .beta-options button { margin-top: auto; }
+#beta-maintenance .beta-options p { color: var(--muted); }
+#beta-close { margin-inline-start: auto; }

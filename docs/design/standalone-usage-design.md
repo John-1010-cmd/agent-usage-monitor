@@ -1,4 +1,61 @@
-# 独立使用统计应用｜首版产品与技术设计
+# Agent Usage Monitor（AUM）｜首版产品与技术设计
+
+## macOS 主窗口交互
+
+### 本机统计候选版
+
+来源和型号可以分别筛选。选择所有来源后，同一型号在菜单中只出现一次，选中后跨来源合计用量。型号表保留各来源的独立行，避免混用计时和单价。请求型号、实际型号、未识别及不同推理档位保留各自含义。
+
+模型表在平均值下显示计时条数，在峰值下标明同一行平均和峰值所用的依据。请求明细按已匹配的请求显示可测速和有首字计时的数量，可独立筛选。两者可以重叠。没有可靠计时的请求显示「暂无计时」，仍参与用量统计。整轮首字延迟不能替代逐响应首字。
+
+参考 Apple 的[应用图标指南](https://developer.apple.com/design/human-interface-guidelines/app-icons)，应用图标和菜单栏共用三根量柱与开口环。菜单栏使用单色模板。侧栏优先使用本机已安装客户端包内声明的图标，缺失时显示内置矢量标记。
+
+[本机统计](../../src/features/dashboard/LocalStats.tsx)默认打开用量概览。启动时仅载入已保存的本机价格，切换来源不会自动扫描日志。手动读取概览时依次检查 Kimi Code、Codex 和 Antigravity App。概览和单个来源均读取全部历史，不设抽样选项。候选版不检查 Antigravity IDE，也不提供合成样例或合成导入预览。侧边栏可用 ⌃⌘S 收起，收起时保留来源选择器。主操作留在工具栏。
+
+读取范围覆盖固定目录里的主会话和可归属的子代理，包含活跃文件的完整行。Codex 另核对归档和分叉，继承记录单列。既有数据范围与计量缺口跟随结果显示。
+
+[统计结果](../../src/features/dashboard/StatsReport.tsx)把更新时间、读取范围、可用文件和排除原因放在同一页。参考 Apple 的[图表指南](https://developer.apple.com/design/human-interface-guidelines/charting-data)，每日输出使用从零开始的七日柱状图。每天保留数值与日期，辅助技术可读到精确值和样本数。零显示为 0，缺少可核对的样本显示为横线。切换到另一组日期时跳过没有样本的整周。时间来自主记录，统一按 UTC+8 分日。同键日期冲突的输出仅参与字段合计。Antigravity App 有可归属的输出和日期时显示趋势，原生记录分列输入、缓存读取和输出，保留推理和总量为未知。无可计量记录时显示原因和结构覆盖。
+
+首页与单来源统计默认显示全量快照在 UTC+8 读取当日的用量。可切换近 7 天、本月、近 30 天、全部和自定义日期，并按来源与模型筛选。切换范围不重新读盘。模型表按总量排序。点击型号展开分项，模型名仅展示可核对的受控标签，档位独立保留，缺步骤关联的辅助行不能用来补全名称。没有日期的记录只计入全部历史。
+
+概览、菜单栏和下拉菜单中的 [Token 数量](../../src/features/dashboard/TokenAmount.tsx)不足一万时显示完整数字，达到一万或一亿时换算为万或亿，四舍五入至多保留两位小数。在概览中悬停或键盘聚焦可查看带千分位的完整数值，按 Esc 收起。悬停菜单栏图标也可查看今日精确值。图表提示保留完整值。排序、合计和费用均按原始数据计算。
+
+[概览的统计口径](../../src/features/dashboard/token-metrics.ts)独立于原始计量和账本。Codex 与通用响应按记录的输入加输出核对总量。界面显示的非缓存输入为记录输入扣除缓存命中，推理输出不另加。Antigravity 原生步骤按所给对照工具的口径，把输入、缓存读取和输出相加，缓存命中率按缓存读取占输入和缓存读取之和计算。Kimi Code 计入其他输入、缓存读取、输出及单独报告的缓存创建或写入。两种写入字段同时报告且存在非零值时不合计。分项推算的总量与未知项明确标注，原始字段在全部历史读取详情中保留。
+
+[请求明细](../../src/features/dashboard/RequestEvents.tsx)仅在窗口内展示各来源最近 4,096 条有明确时间的去重计量，与汇总使用相同的来源、日期和模型筛选。此上限不影响汇总。单日可切换查看 24 小时趋势与来源明细。小时、单次输入档位和计量字段是否齐备均在截取明细前分组。无法核定时刻的记录保留在当天合计。请求异常按可核对的日期、来源、型号与类别汇总，区分额度、限流、取消和其他错误，不传输错误原文或地址。
+
+三个来源固定显示估价与计时覆盖。均速按合格记录的输出和除以对应时长和，峰值取其中单条最高值。Kimi Code 仅在流式时长至少一秒且不短于已知首字等待时做持续流式估算。筛选会漏掉真实的短请求，不能排除所有代理缓冲。首字等待单独汇总。整次响应速度需要对应的独立时长，不使用轮次总耗时、工具耗时或相邻时间戳推算。Kimi Code 优先取主记录型号，其次核对同一文件、代理、轮次、步骤唯一匹配的终态型号。仅有请求型号时单列，无法推断实际模型或自动估价。
+
+Antigravity App 将归属明确的原生步骤与本机会话计时逐条对照。首字等待和流式生成分别统计。持续速度只纳入至少 3 秒的流式生成，以减少短流对峰值的影响。较短请求仍可贡献首字、用量和估价。缺少会话库、字段变化或对照失败时保留用量，计时未知。
+
+Codex 分开统计整次响应和正文消息。正文使用消息自身报告的 Token 数与时间区间，排除不足一秒的记录。仅保留同线程、同轮次内型号唯一且消息身份一致的样本。多个响应共享一轮时，正文仅参与模型和日期汇总。概览、模型表和菜单明确标注正文速度，正文不会与响应速度合并，也不额外增加用量。详见[计时验收](../implementation/standalone-usage-acceptance.md#response-timing)。
+
+[价格管理](../../src/features/dashboard/PriceManager.tsx)以每百万 Token 的美元单价提供 GPT 与 Gemini 参考价，支持按所有来源或单个来源编辑、停用和恢复。GPT 使用 [OpenAI 标准价](https://developers.openai.com/api/docs/pricing)和模型页，支持长上下文的预设按单次输入分档。Gemini 使用用户提供的 Powertools 对照表，限 Antigravity 原生步骤。自定义价格覆盖同一型号的全部长度档，来源专用优先。整数累计到展示时再舍入，缓存节省按缓存读取若按非缓存单价计费的差额计算。缺少单价的非零分项使整条记录退出估价，未覆盖部分保留未知。参考金额不代表实际账单、订阅费用或剩余额度。
+
+点按「应用单价」只更新当前窗口。点按「保存到本机」并确认后，候选版才会将自定义规则单独保存，下次启动时自动载入。保存覆盖所有来源当前已应用的规则。「移除本机价格」需确认，当前窗口保留调整，下次启动恢复内置价。重新载入前会提示放弃窗口里的未保存规则。读写出错时概览提醒用户核对，菜单隐藏不确定的金额。
+
+菜单栏显示最近一次全量快照的今日用量、均速、参考费用、覆盖与读取时间。刷新会回到前台概览发起读取。三个来源一次更新，取消时丢弃这批结果，失败来源旧值不混入概览。
+
+「统计设置」仅保留概览前台自动刷新和菜单用量显示两个开关。关闭菜单数字时同时移除精确值提示和辅助功能中的用量。自动刷新默认关闭，手动读取并开启后，仅在概览可见、有焦点、没有对话框且空闲时每分钟启动一次。取消、失败、清空或退出时关闭。前台刷新和菜单显示偏好仅在窗口内有效，不写入账本，不注册登录项。
+
+每个来源分别保留最近一次成功的全量结果和当前展示结果，以及同范围比较说明。重新读取会替换原有结果，不能把前后差值当作新增账单。失败或取消保留上次结果，清空对全部来源生效且不删除文件。全量读取时切换应用仍继续，按 Esc、点取消、隐藏、最小化或关闭窗口会停止读取。退出应用后不保留这些统计。
+
+### 账本和采集看板
+
+以下为隔离 Alpha 与早期设计记录。当前候选版的入口和来源范围见上文。
+
+主窗口沿用 Tauri 和 React，按 Apple 的[侧边栏](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[工具栏](https://developer.apple.com/design/human-interface-guidelines/toolbars)和[深色模式](https://developer.apple.com/design/human-interface-guidelines/dark-mode)指南组织信息。在 [Workspace](../../src/features/dashboard/Workspace.tsx) 共享导航和图标，外观随系统变化。没有增加系统访问权限。
+
+- **浏览与管理**分组放在左侧。采集看板在下方列出各来源，展开可核对文件进度、缺口和最近成功时间。颜色旁保留状态文字。侧边栏独立滚动。正文向下滚过筛选栏、开始查看历史时自动冻结，筛选项仍可见时的小幅滚动不会触发冻结。也可随时手动冻结，刷新后回到最新快照。
+- **顶部操作**保留价目、历史轮询、冻结和刷新。刷新更新当前看板快照，立即补扫只请求已授权来源的增量检查。两者分开操作。
+- **摘要与明细**使用等宽数字。仅有一个时间桶时，用相同比例的横条比较新增输入、输出、缓存读取、缓存写入。未知项显示「—」，准确零值显示「0」。多个时间桶继续按源时间绘制趋势与费用，支持展开原始分桶统计。
+- **窗口与键盘**支持通过按钮或 ⌃⌘S 收起和展开侧边栏，窄窗默认收起。Esc 关闭可退出的操作面板并返回触发按钮，写入或回执待确认时保留操作保护。表格和多时段图表可在自身区域内横向滚动。
+
+## 本机 Beta 补充范围 · Google Antigravity
+
+早期隔离验证将 Google Antigravity App 与 Google Antigravity IDE 分作独立来源。当前候选版仅保留 App。来源筛选、模型汇总、价格和倍率、最近同步时间、文件断点和去重范围均分开。下文首版三来源范围保留为原设计记录。新增范围仅限两个桌面客户端，排除 CLI。沿用单窗口、单账本、原调用路径和只读来源约束。
+
+两个客户端都先交付隔离样例。真实历史用量、生成时长、实时速度和父子归属按客户端、版本、平台和原路由分别验证。只有可归属到一次独立响应的计量才能计入。上下文占用、配额变化、消息字数和工具持续时间均不推算 Token 或速度。计量桶缺失时只显示已知部分，无法完整估价时显示「未估价」。详见[实现与边界](../implementation/standalone-usage-plan.md#antigravity-beta)。
 
 **v1.4 · 产品与技术口径。** 已在本机验证[M0 桌面空壳](../implementation/standalone-usage-plan.md#m0-local-check)、[合成数据写入 SQLite、重开读回](../implementation/standalone-usage-plan.md#m1-ledger-check)、[版本化自动查价](../implementation/standalone-usage-plan.md#m1-catalog-check)、[合成 Kimi 文件的跨批换账](../implementation/standalone-usage-plan.md#m1-kimi-wire)和[Claude 合成快照的乱序合并](../implementation/standalone-usage-plan.md#m1-claude-replay)。[桌面历史视图](../implementation/standalone-usage-plan.md#m2-history-window)只读本应用已记账的 Kimi/Codex 记录，可切换隔离样例；[Codex 合成 rollout → SQLite → 主窗口](../implementation/standalone-usage-plan.md#m1-codex-rollout)已验证分段追加与重开去重；三来源还通过了[同一输入的整扫与增量逐笔对账](../implementation/standalone-usage-plan.md#m1-delivery-matrix)及[文件入账进程的提交前／后强杀恢复](../implementation/standalone-usage-plan.md#m1-crash-recovery)。[单次同步](../implementation/standalone-usage-plan.md#m1-sync-once)只处理显式选定的文件，已区分读取行数和[事务实际入账变化，并按来源保留最近成功时刻](../implementation/standalone-usage-plan.md#m1-sync-receipts)。主窗口已可[只读查看各来源最近成功时刻](../implementation/standalone-usage-plan.md#m2-sync-status)。Kimi、Codex 做过[有限的本机结构观察](../implementation/standalone-usage-plan.md#m0-structure-sample)和[单文件脱敏聚合核验](../implementation/standalone-usage-plan.md#m0-meter-check)，不能据此认定响应归属或版本兼容性。[Kimi 嵌套步骤回放](../implementation/standalone-usage-plan.md#m1-kimi-nested)与[Codex 多种计量合并](../implementation/standalone-usage-plan.md#m1-codex-meters)使用合成输入和显式证据，不代表任何已验证客户端版本。主窗口另可打开[合成导入预览](../implementation/standalone-usage-plan.md#m1-import-preview)：按来源展示可计入的笔数、已知 Token、合并数、待核对和未覆盖原因。桌面只分析内置样本，不读个人日志或变更账本与游标。另在隔离环境验证了 [Rust 文件预览和同步一致性](../implementation/standalone-usage-plan.md#m1-file-preview)：只确认预览范围内的完整行，追加内容下次再看，原范围或账本变化须重做预览。[大文件分段预览](../implementation/standalone-usage-plan.md#m1-scan-preview)和[多文件联合预览](../implementation/standalone-usage-plan.md#m1-multi-preview)仅在 Rust 中只读验证，不生成可提交的计划；退出后从正式断点重新预览。联合预览按来源比较最终净变动，文件中途被拒绝时整份撤出，其他文件继续。已在合成根目录验证[Kimi、Codex 候选发现与联合预览](../implementation/standalone-usage-plan.md#m1-discovery)。Codex 归档目录未找到单独列出；若归档目录存在但无权读取，仍预览可读会话并标为部分覆盖。[多轮只读对账](../implementation/standalone-usage-plan.md#m1-directory-rounds)按正式断点续读，不用上轮预览代替确认。原位截短或改写导致断点无法核验时保留旧账和断点，提示重新预览。[最近完成的准入与中位数](../implementation/standalone-usage-plan.md#m1-recent)已在 Rust 显式单次同步中用合成 Kimi 终态、隔离账本和虚拟时钟验证，未接桌面展示，不代表任何客户端已能实时测速。未开启实际历史导入或后台采集。设计参照 `cc-switch-kimi` 的 `7255a5f8`；下文的发布用例是判据，不代表都已通过。
 

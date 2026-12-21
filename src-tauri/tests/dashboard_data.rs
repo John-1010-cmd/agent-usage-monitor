@@ -55,6 +55,26 @@ fn first(mode: Mode, source: Source) -> Request {
 }
 
 #[test]
+fn isolated_dashboard_has_no_local_store_even_when_replaying_a_sample_snapshot() {
+    let data = DashboardData::isolated();
+    let sample = view(&data, Mode::Sample, Source::All);
+    assert_eq!(sample.summary.records, 4);
+    let mut local = first(Mode::Local, Source::All);
+    assert!(matches!(
+        data.read(&local),
+        Ok(Reply::NotInitialized { mode: Mode::Local })
+    ));
+    assert_eq!(
+        data.read_sync_status().unwrap(),
+        agent_usage_monitor::dashboard::SyncStatus::NotInitialized
+    );
+    local.page = 2;
+    assert_eq!(data.read(&local).unwrap_err(), ReadError::InvalidRequest);
+    local.snapshot = Some(sample.snapshot);
+    assert_eq!(data.read(&local).unwrap_err(), ReadError::SnapshotExpired);
+}
+
+#[test]
 fn missing_local_ledger_is_not_initialized_and_creates_nothing() {
     let fixture = Fixture::new();
     let missing_parent = fixture.0.join("not-created");

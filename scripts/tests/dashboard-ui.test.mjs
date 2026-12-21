@@ -43,6 +43,12 @@ function show(dashboard) {
   return renderToStaticMarkup(createElement(DashboardScreen, { dashboard }));
 }
 
+function assertReloadButton(html) {
+  // The refresh glyph is decorative. Keep the full action name and the
+  // requirement that the user can still activate it after a failed read.
+  assert.match(html, /<button type="button" class="control reload-page"><svg[^>]*aria-hidden="true"[^>]*><path[^>]*><\/path><\/svg>重新加载第 1 页<\/button>/u);
+}
+
 function nativeHistory(t, history) {
   native(t, (command, args) => command === 'read_sync_status' ? Promise.resolve(times()) : history(command, args));
 }
@@ -121,7 +127,8 @@ test('从本机未初始化进入并退出样例：用原生响应展示精确�
   assert.match(local, /data-mode="local" data-source="all" data-status="notInitialized"/u);
   assert.match(local, /<h1[^>]*>未运行采集<\/h1>/u);
   assert.deepEqual([...local.matchAll(/<li class="source">.*?lang="en">([^<]+)<\/span>.*?class="source-status">([^<]+)<\/span>/gu)]
-    .map(([, name, status]) => [name, status]), [['Kimi Code', '未观测'], ['Codex', '未观测'], ['Claude Code', '未观测']]);
+    .map(([, name, status]) => [name, status]), [['Kimi Code', '未观测'], ['Codex', '未观测'], ['Claude Code', '未观测'],
+      ['Antigravity App', '未观测'], ['Antigravity IDE', '未观测']]);
 
   await dashboard.selectMode('sample');
   const sample = show(dashboard);
@@ -216,7 +223,7 @@ test('翻页时保持原页；冻结快照失效不拼接新版、不跳页，�
   const expired = show(dashboard);
   assert.match(expired, /role="alert"[^>]*>.*冻结快照已过期/u);
   assert.match(expired, /第 2 页未读取/u);
-  assert.match(expired, /<button[^>]*>重新加载第 1 页<\/button>/u);
+  assertReloadButton(expired);
   assert.match(expired, /仍显示第 1 \/ 3 页/u);
   assert.match(expired, /z-test-model/u, 'the frozen first page is kept until the user explicitly reloads');
   assert.doesNotMatch(expired, /data-status="ready"|未运行采集/u);
@@ -272,7 +279,7 @@ test('非契约错误不显示路径，也不把读不到的账本报成未初�
   await dashboard.refresh();
   const error = show(dashboard);
   assert.match(error, /role="alert"[^>]*>.*无法读取当前账本/u);
-  assert.match(error, /<button[^>]*>重新加载第 1 页<\/button>/u);
+  assertReloadButton(error);
   assert.doesNotMatch(error, /PRIVATE|ledger\.sqlite3|未运行采集|record-count|\$0|data-status=/u);
   await dashboard.refresh();
   const empty = show(dashboard);
@@ -395,6 +402,161 @@ function samplePreview() {
       pending: { missingEvidence: 1, unpairedCount: 1, counterRollback: 1 }, uncovered: { invalidRecord: 1 } },
   };
 }
+
+test('Antigravity App 与 IDE 的时间、筛选和明细保持独立，进入旧样例时清除不适用的来源', async t => {
+  const dashboard = createDashboard();
+  const calls = [];
+  native(t, async (command, { request }) => {
+    if (command === 'read_sync_status') return times({ antigravity_app: '0', antigravity_ide: null });
+    calls.push(request);
+    return ready(request, { rows: request.source === 'all' ? [] : [row({ source: request.source })] });
+  });
+  await dashboard.refresh();
+  const html = show(dashboard);
+  assert.match(html, /id="sync-antigravity_app"[^>]*><time dateTime="1970-01-01T00:00:00.000Z">/u);
+  assert.match(html, /id="sync-antigravity_ide"[^>]*>尚无成功记录/u);
+  for (const [key, label] of [['antigravity_app', 'Antigravity App'], ['antigravity_ide', 'Antigravity IDE']]) {
+    await dashboard.selectSource(key);
+    assert.deepEqual(calls.at(-1), firstPage('local', key));
+    const selected = show(dashboard);
+    assert.match(selected, new RegExp('id="source-' + key + '"[^>]*aria-pressed="true"', 'u'));
+    assert.ok(/<tbody id="usage-rows">(.*?)<\/tbody>/u.exec(selected)?.[1].includes(label));
+    assert.match(selected, /真实版本待验证/u);
+  }
+  await dashboard.selectMode('sample');
+  assert.deepEqual(calls.at(-1), firstPage('sample'));
+  assert.doesNotMatch(show(dashboard), /id="source-antigravity/u);
+});
+
+test('Antigravity 时间字段可按来源省略，损坏时间不能显示', async t => {
+  const dashboard = createDashboard();
+  let reply = times({ antigravity_ide: '0' });
+  native(t, async (command, { request }) => command === 'read_sync_status' ? reply : ready(request));
+  await dashboard.refresh();
+  assert.match(show(dashboard), /id="sync-antigravity_ide"/u);
+  assert.doesNotMatch(show(dashboard), /id="sync-antigravity_app"/u);
+  reply = times({ antigravity_app: 'SENTINEL' });
+  await dashboard.refreshStatus();
+  assert.match(show(dashboard), /暂时无法读取来源状态/u);
+  assert.doesNotMatch(show(dashboard), /SENTINEL/u);
+});
+
+test('只读预览独立展示 Antigravity 两端的合成计量、合并与待核对，不与既有样例相加', async t => {
+  const dashboard = createDashboard();
+  const data = samplePreview();
+  const calls = [];
+  native(t, async (...args) => {
+    calls.push(args);
+    return { ...data, review: formatReview(), antigravity_app: { ...data.kimi, knownTokens: '101' },
+      antigravity_ide: { ...data.codex, knownTokens: '202', pending: { missingEvidence: 2 } } };
+  });
+  await dashboard.openPreview();
+  const html = show(dashboard);
+  assert.deepEqual(calls, [['read_sample_preview', {}]]);
+  assert.match(html, /id="preview-kimi".*27 Token.*id="preview-codex".*9,007,199,254,740,993 Token/u);
+  assert.match(html, /id="antigravity-preview".*真实版本待验证/u);
+  assert.match(html, /id="preview-antigravity_app".*Antigravity App.*101 Token.*合并 1 条/u);
+  assert.match(html, /id="preview-antigravity_ide".*Antigravity IDE.*202 Token.*待核对.*2 项/u);
+  assert.doesNotMatch(html, /303 Token|tok\/s/u);
+});
+
+const noChange = { records: 0, knownTokens: null, incomplete: 0, withModel: 0, estimated: 0 };
+
+function formatReview() {
+  return JSON.parse(readFileSync(new URL('../../src-tauri/tests/fixtures/b2/preview.json', import.meta.url), 'utf8'));
+}
+
+async function showReview(t, review = formatReview()) {
+  const dashboard = createDashboard();
+  const calls = [];
+  native(t, async (command, args) => {
+    calls.push([command, args]);
+    return { ...samplePreview(), review };
+  });
+  await dashboard.openPreview();
+  const html = show(dashboard);
+  assert.deepEqual(calls, [['read_sample_preview', {}]]);
+  return html;
+}
+
+test('合成预览将两个待验证版本放在独立的格式核对折叠区，原样例保持可见', async (t) => {
+  const html = await showReview(t);
+  const details = /<details[^>]*id="format-review"[^>]*>.*?<\/details>/u.exec(html)?.[0];
+  assert.ok(details, '有格式核对折叠区');
+  assert.doesNotMatch(details, /<details[^>]*\bopen\b/u);
+  assert.match(details, /<summary[^>]*>.*格式核对.*仅合成演练.*<\/summary>/u);
+  assert.match(details, /id="review-kimi".*Kimi Code.*1\.7\.1.*macOS.*待验证/u);
+  assert.match(details, /id="review-codex".*Codex.*26\.1215\.22330.*macOS.*待验证/u);
+  assert.match(html.replace(details, ''), /原有样例.*id="preview-kimi".*27 Token.*id="preview-codex".*9,007,199,254,740,993 Token/u);
+});
+
+function reviewText(html, source) {
+  const card = new RegExp(`id="review-${source}"[^>]*>(.*?)</section>`, 'u').exec(html)?.[1];
+  assert.ok(card, `${source} 格式核对`);
+  return card.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu, ' ');
+}
+
+test('逐来源核对合成用量、重放与未配对项，明确计时降级且不推算速度或金额', async (t) => {
+  const html = await showReview(t);
+  const kimi = reviewText(html, 'kimi');
+  const codex = reviewText(html, 'codex');
+  assert.match(kimi, /可核对用量 1 笔 已知 160 Token 1 笔有缺项/u);
+  assert.match(codex, /可核对用量 1 笔 已知 200 Token/u);
+  for (const text of [kimi, codex]) {
+    assert.match(text, /1 份输入 · 2 条有效计量 · 1 个独立响应键/u);
+    assert.match(text, /文件内同键合并 1 条 · 跨文件复现 0 次 · 账本未变 0 笔/u);
+    assert.match(text, /模型覆盖 1\/1.*计时覆盖 0\/1/u);
+    assert.match(text, /待核对 1 项.*缺口 0 项/u);
+  }
+  assert.match(kimi, /模型提示未配对 1/u);
+  assert.match(codex, /本次计数未与响应配对 1/u);
+  assert.match(kimi, /流式时长.*候选.*未采信/u);
+  assert.match(codex, /任务耗时.*首字等待.*不.*生成时长/u);
+  assert.match(html, /补读.*不.*在线速度/u);
+  assert.doesNotMatch(html, /\$|USD|tok(?:en)?\/s|Token\/秒/iu);
+});
+
+test('与合成基线逐项对照：Kimi 新增一笔，Codex 只补正原记录，空变动只报笔数', async (t) => {
+  const html = await showReview(t);
+  const kimi = reviewText(html, 'kimi');
+  const codex = reviewText(html, 'codex');
+  assert.match(kimi, /与合成基线相比 新增 1 笔 · 已知 160 Token · 模型 1\/1 · 1 笔有缺项/u);
+  assert.match(kimi, /补正前 0 笔 补正后 0 笔 撤销 0 笔/u);
+  assert.match(codex, /与合成基线相比 新增 0 笔 补正前 1 笔 · 已知 90 Token · 模型 0\/1/u);
+  assert.match(codex, /补正后 1 笔 · 已知 200 Token · 模型 1\/1 撤销 0 笔/u);
+  assert.match(kimi, /估价覆盖 新增 0\/1/u);
+  assert.match(codex, /估价覆盖 补正前 0\/1.*补正后 0\/1/u);
+  assert.doesNotMatch(html, /已知 0 Token/u);
+});
+
+test('核对组没有可计量记录时覆盖率留空，仍能核对缺口和撤销的精确用量', async (t) => {
+  const review = formatReview();
+  review.kimi = {
+    ...review.kimi, withModel: 0, added: noChange,
+    coverage: { snapshots: 1, acceptedMeters: 0, distinctKeys: 0, foldedWithin: 0, repeatedAcross: 0, unchanged: 0 },
+    summary: { ready: 0, knownTokens: null, incomplete: 0, folded: 0, pending: {}, uncovered: { partialTail: 2 } },
+    removed: { records: 2, knownTokens: '9007199254740995', incomplete: 1, withModel: 1, estimated: 1 },
+  };
+  const kimi = reviewText(await showReview(t, review), 'kimi');
+  assert.match(kimi, /可核对用量 0 笔 暂无可计量/u);
+  assert.match(kimi, /1 份输入 · 0 条有效计量 · 0 个独立响应键/u);
+  assert.match(kimi, /模型覆盖 — 计时覆盖 —/u);
+  assert.match(kimi, /撤销 2 笔 · 已知 9,007,199,254,740,995 Token · 模型 1\/2 · 1 笔有缺项/u);
+  assert.match(kimi, /缺口 2 项 末行尚未写完 2/u);
+  assert.match(kimi, /估价覆盖 撤销 1\/2/u);
+  assert.doesNotMatch(kimi, /0 Token|0\/0|NaN/u);
+});
+
+test('账本原有响应与文件内的同键合并分开计数，冲突不增加有效用量', async (t) => {
+  const review = formatReview();
+  review.kimi.added = noChange;
+  review.kimi.coverage.unchanged = 1;
+  review.kimi.summary.pending.conflict = 1;
+  const kimi = reviewText(await showReview(t, review), 'kimi');
+  assert.match(kimi, /2 条有效计量 · 1 个独立响应键/u);
+  assert.match(kimi, /文件内同键合并 1 条 · 跨文件复现 0 次 · 账本未变 1 笔/u);
+  assert.match(kimi, /新增 0 笔.*待核对 2 项.*同一标识的计量冲突 1/u);
+});
 
 test('预览拒绝损坏的计数和未登记的原因，不显示原始错误或假零', async (t) => {
   const dashboard = createDashboard();

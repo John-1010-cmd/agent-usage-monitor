@@ -1,0 +1,24 @@
+{
+  "ready": {
+    "collection": {"enabled":true,"version":"1","sources":[{"source":"kimi","phase":"following","problem":null,"files":1,"finished":1,"lines":"3","gaps":"0","lastSuccessMs":1735689610000},{"source":"codex","phase":"partial","problem":"partialLine","files":1,"finished":0,"lines":"1","gaps":"0","lastSuccessMs":null}]},
+    "history": {
+      "snapshot":{"scope":{"range":{"kind":"today"},"zone":"UTC","source":null,"model":null},"asOfMs":1735689610000,"startMs":1735689600000,"endMs":1735689610000,"generation":"alpha","revision":"0","watermark":"3","digest":"example"},
+      "tab":"models","page":1,"pageCount":1,"hourly":true,"sources":["kimi"],"models":[{"source":"kimi","name":"alpha"}],"rows":[],
+      "summary":{"records":3,"knownTokens":"160","incompleteTokenRecords":3,"newInput":null,"output":"160","cacheRead":null,"cacheWrite":null,"hit":{"read":"0","input":"0","percent":null,"samples":0},"knownCostUsd":null,"pricedRecords":0,"averageTokS":32.0,"speedSamples":3,"estimated":false},
+      "kimiFiveMinutes":{"read":"0","input":"0","percent":null,"samples":0},
+      "trend":[{"startMs":1735689600000,"metrics":{"records":3,"knownTokens":"160","incompleteTokenRecords":3,"newInput":null,"output":"160","cacheRead":null,"cacheWrite":null,"hit":{"read":"0","input":"0","percent":null,"samples":0},"knownCostUsd":null,"pricedRecords":0,"averageTokS":32.0,"speedSamples":3,"estimated":false}}],
+      "groups":[{"source":"kimi","rawModel":"alpha","metrics":{"records":3,"knownTokens":"160","incompleteTokenRecords":3,"newInput":null,"output":"160","cacheRead":null,"cacheWrite":null,"hit":{"read":"0","input":"0","percent":null,"samples":0},"knownCostUsd":null,"pricedRecords":0,"averageTokS":32.0,"speedSamples":3,"estimated":false}}]
+    },
+    "live":{"asOfMs":1735689610000,"active":[
+      {"source":"kimi","sessionMark":"a1","agentMark":"11","responseMark":"aa","rawModel":"alpha","sourceMs":1735689609000,"observedMs":1735689610000,"tokS":60.0,"reason":null},
+      {"source":"kimi","sessionMark":"a1","agentMark":"22","responseMark":"bb","rawModel":"alpha","sourceMs":1735689609000,"observedMs":1735689610000,"tokS":40.0,"reason":null},
+      {"source":"codex","sessionMark":"b1","agentMark":"33","responseMark":"cc","rawModel":"alpha","sourceMs":1735689609000,"observedMs":1735689610000,"tokS":45.0,"reason":null}
+    ],"recent":{"samples":3,"medianTokS":30.0,"completedMs":1735689608000,"observedMs":1735689609000,"estimated":false}}
+  },
+  "empty": {
+    "collection":{"enabled":false,"version":"0","sources":[]},
+    "history":{"snapshot":{"scope":{"range":{"kind":"today"},"zone":"UTC","source":null,"model":null},"asOfMs":1735689610000,"startMs":1735689600000,"endMs":1735689610000,"generation":"alpha","revision":"0","watermark":"0","digest":"empty"},"tab":"usage","page":1,"pageCount":1,"summary":{"records":0,"knownTokens":null,"incompleteTokenRecords":0,"newInput":null,"output":null,"cacheRead":null,"cacheWrite":null,"hit":{"read":"0","input":"0","percent":null,"samples":0},"knownCostUsd":null,"pricedRecords":0,"averageTokS":null,"speedSamples":0,"estimated":false},"kimiFiveMinutes":{"read":"0","input":"0","percent":null,"samples":0},"hourly":true,"trend":[],"sources":[],"models":[],"rows":[],"groups":[]},
+    "live":{"asOfMs":1735689610000,"active":[],"recent":null}
+  },
+  "failed":{"collection":"ledger_unavailable","history":"snapshot_expired","live":"ledger_unavailable"}
+}

@@ -1,0 +1,63 @@
+#stats-preferences {
+  width: min(27.5rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: .84375rem;
+  border: 1px solid var(--separator);
+  border-radius: 1.125rem;
+  box-shadow: 0 14px 48px #0003;
+}
+#stats-preferences::backdrop { background: #0003; }
+#local-stats #stats-preferences-title { font-size: 1.0625rem; margin: 0 0 .25rem; }
+#stats-preferences .stats-box { margin-block: 1rem .75rem; padding-inline: .9375rem; }
+#stats-preferences .stats-box > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .125rem .75rem;
+  padding-block: .875rem;
+}
+#stats-preferences .stats-box > div + div { border-top: 1px solid var(--separator); }
+#stats-preferences label { font-size: inherit; font-weight: 550; color: var(--ink); cursor: pointer; }
+#stats-preferences p { font-size: .75rem; text-align: start; }
+#stats-preferences .preferences-scope { font-size: .8125rem; }
+#stats-preferences .preferences-note { display: flex; align-items: baseline; gap: .375rem; }
+#stats-preferences .preferences-note svg { align-self: start; margin-top: .125rem; }
+#stats-preferences .preferences-actions { display: flex; margin-top: 1rem; justify-content: end; }
+#stats-preferences #settings-done {
+  background: var(--action);
+  color: white;
+  border-color: transparent;
+  padding-inline: 1.25rem;
+}
+#stats-preferences [role="switch"] {
+  grid-area: 1 / 2 / span 2;
+  appearance: none;
+  width: 2.25rem;
+  height: 1.375rem;
+  display: flex;
+  align-items: center;
+  padding: .125rem;
+  border: 0;
+  margin: 0;
+  background: color-mix(in srgb, var(--muted) 60%, var(--surface));
+  border-radius: 2rem;
+  cursor: pointer;
+}
+#stats-preferences [role="switch"]::before {
+  content: "";
+  width: 1.125rem;
+  height: 1.125rem;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0004;
+}
+#stats-preferences [role="switch"]:checked { background: var(--action); justify-content: end; }
+@media (forced-colors: active) {
+  #stats-preferences [role="switch"] { appearance: auto; }
+  #stats-preferences [role="switch"]::before { display: none; }
+}

@@ -31,7 +31,9 @@
     const emptyLocal = () => {
         if (!stateIs('local', 'all', 'notInitialized')) return false;
         if (renderedText(document.querySelector('main h1')) !== '未运行采集') return false;
-        const names = new Set(['Kimi Code', 'Codex', 'Claude Code']);
+        if (text('source-antigravity_app') !== 'Antigravity App'
+            || text('source-antigravity_ide') !== 'Antigravity IDE') return false;
+        const names = new Set(['Kimi Code', 'Codex', 'Claude Code', 'Antigravity App', 'Antigravity IDE']);
         const rows = document.querySelector('main .source-list')?.children;
         if (rows?.length !== names.size) return false;
         return Array.from(rows).every(row => {
@@ -125,16 +127,45 @@
         if (!stateIs('local', 'all', scenario === 'empty' ? 'notInitialized' : 'ready')) return false;
         return click('open-preview');
     }
+    if (phase === 'review-open') {
+        const details = document.getElementById('format-review');
+        const toggle = details?.querySelector('summary');
+        if (!renderedText(toggle)?.includes('仅合成演练') || details.open) return false;
+        toggle.click();
+        return true;
+    }
+    if (phase === 'review-check') {
+        const kimi = text('review-kimi')?.replace(/\s/g, '');
+        const codex = text('review-codex')?.replace(/\s/g, '');
+        return Boolean(document.querySelector('main')?.dataset.mode === 'preview' && synthetic()
+            && document.documentElement.scrollWidth <= window.innerWidth
+            && [kimi, codex].every(card => card?.includes('macOS参照版本·待验证可核对用量1笔')
+                && card.includes('1份输入·2条有效计量·1个独立响应键')
+                && card.includes('文件内同键合并1条·跨文件复现0次·账本未变0笔模型覆盖1/1计时覆盖0/1')
+                && card.includes('撤销0笔待核对1项') && card.endsWith('未覆盖缺口0项'))
+            && kimi.includes('KimiCodeDesktop1.7.1macOS') && kimi.includes('已知160Token1笔有缺项')
+            && kimi.includes('流式时长仅为候选,未采信') && kimi.includes('新增1笔·已知160Token')
+            && kimi.includes('估价覆盖新增0/1') && codex.includes('估价覆盖补正前0/1·补正后0/1')
+            && kimi.includes('模型提示未配对1') && codex.includes('CodexDesktop26.1215.22330macOS')
+            && codex.includes('1笔已知200Token') && codex.includes('任务耗时和首字等待均不作为生成时长')
+            && codex.includes('新增0笔补正前1笔·已知90Token·模型0/1·1笔有缺项补正后1笔·已知200Token·模型1/1')
+            && codex.includes('本次计数未与响应配对1'));
+    }
     if (phase === 'preview-check') {
         if (document.querySelector('main')?.dataset.mode !== 'preview' || !synthetic()) return false;
         const kimi = text('preview-kimi')?.replace(/\s/g, '');
         const codex = text('preview-codex')?.replace(/\s/g, '');
+        const app = text('preview-antigravity_app')?.replace(/\s/g, '');
+        const ide = text('preview-antigravity_ide')?.replace(/\s/g, '');
         return Boolean(kimi?.includes('KimiCode可计入1笔已知27Token1笔有缺项')
             && kimi.includes('已合并1条重复计量待核对1项模型提示未配对1')
             && codex?.includes('Codex可计入1笔已知73Token已合并1条重复计量待核对3项')
             && codex.includes('本次计数未与响应配对1') && codex.includes('缺少独立归属或覆盖依据1')
             && codex.includes('累计计数回退1')
             && [kimi, codex].every(card => card.endsWith('未覆盖1项格式或计量异常1'))
+            && text('antigravity-preview')?.includes('真实版本待验证')
+            && app === 'AntigravityApp可计入1笔已知22Token已合并1条重复计量待核对0项未覆盖0项'
+            && ide === 'AntigravityIDE可计入1笔已知9Token1笔有缺项·已合并0条重复计量待核对1项缺少独立归属或覆盖依据1未覆盖0项'
             && click('close-preview'));
     }
     if (phase === 'start' || phase === 'return') {

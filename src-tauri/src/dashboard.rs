@@ -1,4 +1,4 @@
-//! Read-only Kimi/Codex history and separate local sync times. No access to source logs.
+//! Read-only dashboard history and separate local sync times. No access to source logs.
 use serde::{Deserialize, Serialize};
 
 mod sample;
@@ -17,6 +17,10 @@ pub enum Source {
     All,
     Kimi,
     Codex,
+    #[serde(rename = "antigravity_app")]
+    AntigravityApp,
+    #[serde(rename = "antigravity_ide")]
+    AntigravityIde,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -87,6 +91,10 @@ pub struct LastSuccessMs {
     pub kimi: Option<String>,
     pub codex: Option<String>,
     pub claude: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_ide: Option<String>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]

@@ -1,0 +1,2 @@
+{"type":"aum.antigravity.response.v1","source":"antigravity_app","conversationId":"demo-session","responseId":"demo-first","timestamp":"2025-01-01T00:00:00.100Z","modelName":"gemini-example","usage":{"newInput":12,"cacheRead":3,"cacheWrite":0,"totalInput":15,"output":7}}
+{"type":"aum.antigravity.response.v1","source":"antigravity_app","conversationId":"demo-session","responseId":"demo-first","timestamp":"2025-01-01T00:00:00.100Z","modelName":"gemini-example","usage":{"newInput":12,"cacheRead":3,"cacheWrite":0,"totalInput":15,"output":7}}

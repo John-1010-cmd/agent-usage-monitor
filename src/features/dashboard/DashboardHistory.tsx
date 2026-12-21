@@ -1,5 +1,7 @@
 import type { DashboardPage, DetailRow } from "../../lib/dashboard-types";
 import { LocalTime, localTimeZone } from "./LocalTime";
+import { names } from "./monitor-format";
+import { Icon } from "./Workspace";
 
 function integer(value: string | null) {
   return value === null ? "未知" : value.replace(/\B(?=(?:\d{3})+(?!\d))/gu, ",");
@@ -22,7 +24,7 @@ function UsageRow({ row }: { row: DetailRow }) {
     <tr>
       <td className="row-time"><LocalTime milliseconds={row.occurredAtMs} /></td>
       <td>
-        <span lang="en">{row.source === "kimi" ? "Kimi Code" : "Codex"}</span>
+        <span lang="en">{names[row.source]}</span>
         <span className="row-note">{mark ?? "会话未标记"}</span>
       </td>
       <td className="row-model">{modelLabel(row.rawModel)}</td>
@@ -30,7 +32,7 @@ function UsageRow({ row }: { row: DetailRow }) {
         <span className="numeric">{integer(row.knownTokens)}</span>
         <span className="row-note">{row.tokensComplete ? "总量完整" : "有缺项"}</span>
       </td>
-      <td className="numeric">{cost(row.costUsd)}</td>
+      <td className="numeric" data-unpriced={row.costUsd === null}>{cost(row.costUsd)}</td>
       <td>
         <dl className="token-buckets">
           <div><dt>新增输入</dt><dd>{integer(row.newInput)}</dd></div>
@@ -54,7 +56,7 @@ export function DashboardHistory({ data }: { data: DashboardPage }) {
           <div><dt>已记账记录</dt><dd id="record-count">{integer(String(summary.records))}</dd></div>
           <div><dt>已知 Token</dt><dd id="known-tokens">{integer(summary.knownTokens)}</dd></div>
           <div><dt>Token 缺项记录</dt><dd id="incomplete-count">{integer(String(summary.incompleteTokenRecords))}</dd></div>
-          <div><dt>已知估算费用（USD）</dt><dd id="known-cost">{cost(summary.knownCostUsd)}</dd></div>
+          <div><dt>已知估算费用（USD）</dt><dd id="known-cost" data-unpriced={summary.knownCostUsd === null}>{cost(summary.knownCostUsd)}</dd></div>
           <div><dt>估价覆盖</dt><dd id="price-coverage">{`${integer(String(summary.pricedRecords))}/${integer(String(summary.records))}`}</dd></div>
         </dl>
       </section>
@@ -64,6 +66,7 @@ export function DashboardHistory({ data }: { data: DashboardPage }) {
         <p className="panel-note">事件时间按本机时区显示（{localTimeZone}）。总量完整不表示四桶都已知。</p>
         {summary.records === 0 && (
           <p className="empty-note">
+            <Icon name="records" />
             {snapshot.source === "all" ? "当前账本没有可展示的已记账记录。" : "没有符合当前来源筛选的已记账记录。"}
             不能据此判断实际用量。
           </p>

@@ -94,6 +94,21 @@ fn find_version(db: &Connection, version: &str) -> Result<Option<Catalog>> {
 }
 
 impl Ledger {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn active_catalog(&self) -> Result<Option<Catalog>> {
+        active(&self.db)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn compatible_price_version(&self, requested: &Catalog) -> Result<bool> {
+        Ok(find_version(&self.db, &requested.version)?.is_none_or(|current| current == *requested))
+    }
+
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub(crate) fn has_active_catalog(&self) -> Result<bool> {
+        Ok(active(&self.db)?.is_some())
+    }
+
     /// Upgrades only this tool's v1 experimental ledger, leaving a standalone v1 backup.
     /// `backup_path` must be new, in an existing directory supporting hard links.
     pub fn upgrade_v1_with_backup(
@@ -138,6 +153,23 @@ impl Ledger {
     /// Activates a validated snapshot without repricing any existing events.
     pub fn activate_catalog(&self, catalog: &Catalog) -> Result<()> {
         let catalog = catalog.validated().map_err(Error::Catalog)?;
+        // Polls overwhelmingly reload the same snapshot. A no-op IMMEDIATE
+        // transaction can still queue behind other writers and delay shutdown.
+        // Compare the entire immutable version within one read snapshot.
+        {
+            let read = self.db.unchecked_transaction()?;
+            let current: bool = read.query_row(
+                "SELECT EXISTS(SELECT 1 FROM price_catalog_active WHERE singleton = 1 AND version = ?1)",
+                [&catalog.version],
+                |row| row.get(0),
+            )?;
+            if current && find_version(&read, &catalog.version)?.as_ref() == Some(&catalog) {
+                read.commit()?;
+                return Ok(());
+            }
+            read.commit()?;
+        }
+        // Re-read under the write lock in case the active version changed.
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         match find_version(&tx, &catalog.version)? {
             Some(existing) if existing != catalog => {

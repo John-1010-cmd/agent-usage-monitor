@@ -1,23 +1,27 @@
 import type { SyncTimes } from "../../lib/dashboard-types";
 import type { SyncView } from "./dashboard-state";
 import { LocalTime, localTimeZone } from "./LocalTime";
+import { names } from "./monitor-format";
 
 const sources = [
-  { id: "kimi", name: "Kimi Code", mark: "Ki" },
-  { id: "codex", name: "Codex", mark: "Cx" },
-  { id: "claude", name: "Claude Code", mark: "Cl" },
+  { id: "kimi", mark: "Ki" },
+  { id: "codex", mark: "Cx" },
+  { id: "claude", mark: "Cl" },
+  { id: "antigravity_app", mark: "App" },
+  { id: "antigravity_ide", mark: "IDE" },
 ] as const;
 
 export function SourceList({ times }: { times?: SyncTimes }) {
   return (
     <ul className="source-list" role="list">
-      {sources.map(({ id, name, mark }) => {
+      {sources.map(({ id, mark }) => {
+        if (times && !Object.hasOwn(times, id)) return null;
         const timestamp = times?.[id];
         return (
           <li className="source" key={id}>
             <span className="source-label">
               <span className="source-mark" aria-hidden="true">{mark}</span>
-              <span lang="en">{name}</span>
+              <span lang="en">{names[id]}</span>
             </span>
             {!times ? <span className="source-status">未观测</span> : (
               <span className={timestamp == null ? "sync-time" : "sync-time recorded"} id={`sync-${id}`}>

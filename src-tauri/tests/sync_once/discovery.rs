@@ -77,6 +77,7 @@ fn codex_separates_missing_optional_archive_from_a_missing_primary_and_filters_b
     let absent = list();
     assert_eq!(absent.sessions, Directory::Unavailable(Failure::NotFound));
     assert_eq!(absent.status(Source::Codex), Status::Failed);
+    assert_eq!(absent.import_groups(1).err(), Some(Failure::NotFound));
     assert!(!home.exists());
     run.put(LIVE, &codex_pair());
     for other in [
@@ -104,6 +105,7 @@ fn codex_separates_missing_optional_archive_from_a_missing_primary_and_filters_b
     );
     assert_eq!(active.status(Source::Codex), Status::ReadThrough);
     assert_eq!(active.files()[0].area(), Area::Sessions);
+    assert_eq!(active.import_groups(1).unwrap().len(), 1);
     run.put(ARCHIVE, &codex_pair());
     run.put(
         "codex/archived_sessions/nested/rollout-ignored.jsonl",
@@ -132,6 +134,7 @@ use std::ops::ControlFlow::Continue;
 
 fn proof(file: &Candidate) -> Option<Evidence<'static>> {
     Some(match file.area() {
+        Area::AntigravityApp | Area::AntigravityIde => return None,
         Area::Kimi => Evidence::Kimi(Box::new(|at, kind| {
             assert_eq!((at, kind), (0, kimi::Kind::StepEnd));
             Some(kimi::Binding::Independent(kimi::Identity {
@@ -145,6 +148,173 @@ fn proof(file: &Candidate) -> Option<Evidence<'static>> {
             Evidence::Codex(Box::new(|_| Some(codex::Binding::Response)))
         }
     })
+}
+
+#[test]
+fn import_groups_freeze_order_and_retry_against_the_last_confirmed_ledger() {
+    let run = Run::new();
+    run.put(MAIN, row(WIRE, 2));
+    run.put(LIVE, &codex_pair());
+    run.put(ARCHIVE, &codex_pair());
+    let found = discover(Roots {
+        kimi: Some(&run.0.join("kimi")),
+        codex: Some(&run.0.join("codex")),
+    });
+    assert_eq!(
+        found.import_groups(0).err(),
+        Some(Failure::InvalidSelection)
+    );
+    let groups = found.import_groups(2).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].first_index(), 0);
+    assert_eq!(groups[0].files().len(), 2);
+    assert_eq!(
+        groups[0].frozen_bytes(),
+        (row(WIRE, 2).len() + codex_pair().len()) as u64
+    );
+    assert_eq!(groups[1].first_index(), 2);
+    assert_eq!(groups[1].files()[0].area(), Area::Archive);
+    let archive_key = groups[1].files()[0].stream();
+    let db = run.ledger();
+    let stale = groups[1].plan(&db, proof, |_, _| Continue(())).unwrap();
+    let mut positions = Vec::new();
+    let first = groups[0]
+        .plan(&db, proof, |i, p| {
+            positions.push((i, p.complete_lines));
+            Continue(())
+        })
+        .unwrap();
+    assert_eq!(positions, [(0, 1), (1, 2)]);
+    assert_eq!(first.changes().len(), 2);
+    first.confirm().unwrap();
+    assert_eq!(stale.confirm().err(), Some(Failure::Conflict));
+    assert_eq!(db.cursor("codex", archive_key).unwrap(), 0);
+    drop(db);
+
+    let db = run.ledger();
+    let cancelled = groups[1].plan(&db, proof, |index, _| {
+        assert_eq!(index, 2);
+        std::ops::ControlFlow::Break(())
+    });
+    assert_eq!(cancelled.err(), Some(Failure::Cancelled));
+    assert_eq!(db.cursor("codex", archive_key).unwrap(), 0);
+    let extra = row(ROLLOUT, 3).replace("synthetic-response-c", "next-response");
+    run.put(ARCHIVE, &format!("{}{extra}", codex_pair()));
+    let next = groups[1].plan(&db, proof, |_, _| Continue(())).unwrap();
+    assert!(next.changes().is_empty());
+    let reports = next.confirm().unwrap();
+    assert_eq!(reports[0].1.index, 0);
+    assert_eq!(reports[0].1.outcome, Outcome::Appended);
+    assert_eq!(
+        db.cursor("codex", archive_key).unwrap(),
+        codex_pair().len() as u64
+    );
+    assert!(db.get("codex", "next-response").unwrap().is_none());
+    let fresh = discover(Roots {
+        kimi: None,
+        codex: Some(&run.0.join("codex")),
+    });
+    let retry = fresh.import_groups(64).unwrap()[0]
+        .plan(&db, proof, |_, _| Continue(()))
+        .unwrap();
+    assert_eq!(retry.changes().len(), 1);
+    retry.confirm().unwrap();
+    assert!(db.get("codex", "next-response").unwrap().is_some());
+    assert_eq!(db.last_sync_success_ms(Source::Codex).unwrap(), None);
+}
+
+#[test]
+fn import_groups_pack_whole_files_at_the_byte_and_count_boundaries() {
+    const MIB: u64 = 1024 * 1024;
+    let run = Run::new();
+    let list = || {
+        discover(Roots {
+            kimi: None,
+            codex: Some(&run.0.join("codex")),
+        })
+    };
+    fs::create_dir_all(run.0.join("codex/sessions")).unwrap();
+    assert!(list().import_groups(1).unwrap().is_empty());
+    for n in 0..65 {
+        run.put(
+            &format!("codex/sessions/2000/01/02/rollout-{n:02}.jsonl"),
+            "",
+        );
+    }
+    let found = list();
+    let groups = found.import_groups(usize::MAX).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].files().len(), 64);
+    assert_eq!(groups[1].first_index(), 64);
+    assert_eq!(groups[1].files().len(), 1);
+    let resize = |index, bytes| {
+        let path = run.0.join(format!(
+            "codex/sessions/2000/01/02/rollout-{index:02}.jsonl"
+        ));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(bytes)
+            .unwrap();
+    };
+    resize(0, 40 * MIB);
+    resize(1, 24 * MIB);
+    resize(2, 1);
+    let found = list();
+    let groups = found.import_groups(64).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].frozen_bytes(), 64 * MIB);
+    assert_eq!(groups[1].first_index(), 2);
+    assert_eq!(groups[1].frozen_bytes(), 1);
+    resize(64, 64 * MIB + 1);
+    assert_eq!(list().import_groups(1).err(), Some(Failure::PreviewLimit));
+}
+
+#[test]
+fn import_groups_do_not_discard_a_newly_conflicting_archive_or_a_replaced_generation() {
+    let run = Run::new();
+    run.put(LIVE, &codex_pair());
+    run.put(
+        ARCHIVE,
+        &codex_pair().replace("\"output_tokens\":90", "\"output_tokens\":91"),
+    );
+    let found = discover(Roots {
+        kimi: None,
+        codex: Some(&run.0.join("codex")),
+    });
+    let db = run.ledger();
+    let combined = found.import_groups(2).unwrap();
+    assert_eq!(
+        combined[0].plan(&db, proof, |_, _| Continue(())).err(),
+        Some(Failure::BatchRejected)
+    );
+    assert_eq!(db.source_revision("codex").unwrap(), 0);
+    let groups = found.import_groups(1).unwrap();
+    groups[0]
+        .plan(&db, proof, |_, _| Continue(()))
+        .unwrap()
+        .confirm()
+        .unwrap();
+    assert_eq!(
+        groups[1].plan(&db, proof, |_, _| Continue(())).err(),
+        Some(Failure::BatchRejected)
+    );
+    assert_eq!(db.cursor("codex", found.files()[1].stream()).unwrap(), 0);
+    fs::rename(run.0.join(ARCHIVE), run.0.join("previous")).unwrap();
+    run.put(ARCHIVE, &codex_pair());
+    assert_eq!(
+        groups[1].plan(&db, proof, |_, _| Continue(())).err(),
+        Some(Failure::FileChanged)
+    );
+    assert_eq!(
+        db.get("codex", "synthetic-response-c")
+            .unwrap()
+            .unwrap()
+            .tokens
+            .output,
+        Some(90)
+    );
 }
 
 #[test]
@@ -383,6 +553,10 @@ fn links_and_special_files_never_join_the_preview_or_block_a_regular_sibling() {
         }
     );
     assert_eq!(found.files().len(), 2);
+    assert_eq!(
+        found.import_groups(1).err(),
+        Some(Failure::InvalidSelection)
+    );
     let result = found
         .preview(&run.ledger(), proof, |_, _| Continue(()))
         .unwrap();
@@ -429,6 +603,7 @@ fn unreadable_archive_requires_review_but_absent_archive_and_empty_sessions_are_
         Failure::PermissionDenied
     };
     assert_eq!(blocked.archived_sessions, Directory::Unavailable(expected));
+    assert_eq!(blocked.import_groups(1).err(), Some(Failure::NotFound));
     let result = blocked.preview(&db, proof, |_, _| Continue(())).unwrap();
     assert_eq!(result.status(Source::Codex), Status::Incomplete);
     assert!(result.needs_review(Source::Codex));
@@ -459,6 +634,7 @@ fn a_directory_budget_never_publishes_an_arbitrary_subset_or_starves_other_branc
         found.archived_sessions,
         Directory::Unavailable(Failure::PreviewLimit)
     );
+    assert_eq!(found.import_groups(1).err(), Some(Failure::PreviewLimit));
     assert_eq!(found.files().len(), 2);
     let result = found
         .preview(&run.ledger(), proof, |_, _| Continue(()))

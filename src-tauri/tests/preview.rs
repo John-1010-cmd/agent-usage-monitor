@@ -46,7 +46,11 @@ fn packaged_preview_is_deterministic_and_returns_only_aggregates() {
             "kimi": {"ready":1, "knownTokens":"27", "incomplete":1, "folded":1,
                 "pending":{"unpairedModel":1}, "uncovered":{"invalidRecord":1}},
             "codex": {"ready":1, "knownTokens":"73", "incomplete":0, "folded":1,
-                "pending":{"unpairedCount":1,"missingEvidence":1,"counterRollback":1}, "uncovered":{"invalidRecord":1}}
+                "pending":{"unpairedCount":1,"missingEvidence":1,"counterRollback":1}, "uncovered":{"invalidRecord":1}},
+            "antigravity_app": {"ready":1,"knownTokens":"22","incomplete":0,"folded":1,
+                "pending":{}, "uncovered":{}},
+            "antigravity_ide": {"ready":1,"knownTokens":"9","incomplete":1,"folded":0,
+                "pending":{"missingEvidence":1}, "uncovered":{}}
         })
     );
     assert_eq!(serde_json::to_value(preview::sample()).unwrap(), snapshot);

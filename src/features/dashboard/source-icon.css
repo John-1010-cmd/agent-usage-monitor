@@ -1,0 +1,8 @@
+.source-icon {
+  display: inline-block;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  vertical-align: middle;
+  pointer-events: none;
+}

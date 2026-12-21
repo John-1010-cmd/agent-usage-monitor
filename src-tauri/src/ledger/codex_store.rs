@@ -53,46 +53,7 @@ impl Ledger {
         if checkpoint(tx, stream)?.as_ref() != previous || next.file.offset <= from {
             return Err(Error::CodexConflict("file checkpoint changed"));
         }
-        // Preserve the projection before the first change, not an intermediate form in this batch.
-        let mut affected = BTreeMap::new();
-        for (key, fact) in facts {
-            let (fact, prior) = if let Some(stored) = read_fact(tx, &key)? {
-                let merged = stored
-                    .merge(fact)
-                    .ok_or(Error::CodexConflict("identity has different evidence"))?;
-                if merged == stored {
-                    continue;
-                }
-                let prior = match stored {
-                    Fact::Meter(meter) if meter.role == Role::Response => Some(meter),
-                    _ => None,
-                };
-                (merged, prior)
-            } else {
-                (fact, None)
-            };
-            tx.execute(
-                "INSERT INTO codex_facts(fact_key,state) VALUES (?1,?2) ON CONFLICT(fact_key) DO UPDATE SET state=excluded.state",
-                params![key, encode(&fact)?],
-            )?;
-            for prerequisite in fact.prerequisites() {
-                tx.execute(
-                    "INSERT INTO codex_dependencies(prerequisite,dependent) VALUES (?1,?2) ON CONFLICT DO NOTHING",
-                    params![prerequisite, key],
-                )?;
-            }
-            let mut stmt = tx
-                .prepare_cached("SELECT dependent FROM codex_dependencies WHERE prerequisite=?1")?;
-            for found in stmt.query_map([&key], |r| r.get(0))? {
-                affected.entry(found?).or_insert(None);
-            }
-            affected.entry(key).or_insert(prior);
-        }
-        let mut catalogs = CatalogSnapshots::default();
-        let mut effects = Effects::default();
-        for (key, prior) in affected {
-            apply(tx, &mut catalogs, &key, prior.as_ref(), &mut effects)?;
-        }
+        let mut effects = project_meters(tx, facts)?;
         let position = next.file.offset.to_string();
         for (offset, reason) in gaps {
             effects.isolated_added += tx.execute(
@@ -101,7 +62,7 @@ impl Ledger {
             )? as u128;
         }
         tx.execute("INSERT INTO codex_checkpoints(stream,position,stamp,thread,segment) VALUES (?1,?2,?3,?4,?5) \
-            ON CONFLICT(stream) DO UPDATE SET position=excluded.position, stamp=excluded.stamp, thread=excluded.thread, segment=excluded.segment", params![stream,position,next.file.stamp,next.thread,next.segment])?;
+            ON CONFLICT(stream) DO UPDATE SET position=excluded.position, stamp=excluded.stamp, thread=excluded.thread, segment=excluded.segment", params![stream, position, next.file.stamp, next.thread, next.segment])?;
         tx.execute(
             "INSERT INTO ingest_cursors(source,stream,position) VALUES (?1,?2,?3) \
             ON CONFLICT(source,stream) DO UPDATE SET position=excluded.position",
@@ -110,6 +71,50 @@ impl Ledger {
         record_revision(tx, SOURCE, effects.corrected != 0)?;
         Ok(effects)
     }
+}
+
+pub(super) fn project_meters(tx: &Transaction<'_>, facts: Vec<(String, Fact)>) -> Result<Effects> {
+    // Preserve the projection before the first change, not an intermediate form in this batch.
+    let mut affected = BTreeMap::new();
+    for (key, fact) in facts {
+        let (fact, prior) = if let Some(stored) = read_fact(tx, &key)? {
+            let merged = stored
+                .merge(fact)
+                .ok_or(Error::CodexConflict("identity has different evidence"))?;
+            if merged == stored {
+                continue;
+            }
+            let prior = match stored {
+                Fact::Meter(meter) if meter.role == Role::Response => Some(meter),
+                _ => None,
+            };
+            (merged, prior)
+        } else {
+            (fact, None)
+        };
+        tx.execute(
+                "INSERT INTO codex_facts(fact_key,state) VALUES (?1,?2) ON CONFLICT(fact_key) DO UPDATE SET state=excluded.state",
+                params![key, encode(&fact)?],
+            )?;
+        for prerequisite in fact.prerequisites() {
+            tx.execute(
+                    "INSERT INTO codex_dependencies(prerequisite,dependent) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+                    params![prerequisite, key],
+                )?;
+        }
+        let mut stmt =
+            tx.prepare_cached("SELECT dependent FROM codex_dependencies WHERE prerequisite=?1")?;
+        for found in stmt.query_map([&key], |r| r.get(0))? {
+            affected.entry(found?).or_insert(None);
+        }
+        affected.entry(key).or_insert(prior);
+    }
+    let mut catalogs = CatalogSnapshots::default();
+    let mut effects = Effects::default();
+    for (key, prior) in affected {
+        apply(tx, &mut catalogs, &key, prior.as_ref(), &mut effects)?;
+    }
+    Ok(effects)
 }
 
 fn checkpoint(db: &Connection, stream: &str) -> rusqlite::Result<Option<Stream>> {

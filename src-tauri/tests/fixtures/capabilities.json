@@ -5,9 +5,11 @@
     "observation.status 为 not_observed / observed，authorization 为 not_authorized / authorized。已观察需填实际 clientVersion、platform、获授权的 authorizedScope、YYYY-MM-DD 日期 date、观察者 observer 及未改动的 originalRoute 类别，不填地址。",
     "historicalUsage、parentChildAttribution、liveSpeed 的 status 为 unverified / supported / unsupported；completionTiming 为 unverified / measured / estimated / unsupported；实时两个子状态为 unverified / verified / unsupported。reason 和 fallback 均须说明。未观察只能标 unverified，不能把缺证据说成不支持。",
     "每项已下结论的能力（含实时子结论）须有 observation.sampleCoverage 下的本项 {n,N}，1 ≤ n ≤ N，n 为支撑结论的观察数，N 为本项所观察的样本总数；其 release 项的 evidence 须写同源同版同平台的 source、clientVersion、platform、kind: authorized_original_route 和非空 summary。仅附授权观察的聚合摘要，不以合成回放代替。",
-    "历史 supported 另填已证用量字段名列表 evidence.usageFields 和缓存包含关系 evidence.cacheSemantics（未知明确注明）；父子 supported 另填 evidence.identityBasis、evidence.replayBasis，摘要说明归属与重放依据。计时 measured 的 evidence.timingBasis 是 source_duration / source_timestamps，estimated 是 session_timeline，summary 说明生成区间及与等待的区别。用量不依赖计时放行。",
+    "历史、父子 supported 分别填写本项 evidence.identityBasis 和 evidence.replayBasis，摘要说明独立身份、归属与重放依据。历史另填已证字段名列表 evidence.usageFields 和缓存包含关系 evidence.cacheSemantics（未知明确注明）。计时 measured 的 evidence.timingBasis 是 source_duration / source_timestamps，estimated 是 session_timeline。两者均须写 timingScope 为 response_generation，summary 说明单响应生成区间及与等待的区别。用量不依赖计时或父子放行。",
     "实时 supported 要求 activityBeforeTerminal、outputCountsBeforeTerminal 均为 verified；实时 unsupported 至少一项为 unsupported。verified 子项用 evidence.readMode: online_follow 并记录 terminal 的匿名 responseAlias、sourceTimeMs；活跃 evidence.activity 记录同响应的 responseAlias 和首次读到的 firstReadTimeMs。",
     "计数 verified 的 evidence.counts 至少两点，逐点记录同响应 responseAlias、同一连续段 counterSegment、严格递增的 sourceTimeMs、不回退的 cumulativeOutputTokens、实际首次读到的 firstReadTimeMs。时间都用同一基准的相对毫秒；计数首次读取不早于其源时间，活跃和计数均须在终态发生前已读到。历史补扫、mtime 和终态后回看不算。",
+    "实时 supported 还须在某个后点首次读到的时刻 now，已有两个按序读到的点，源时间都在 (now-5000, now] 内；同批读取可以同毫秒。可选的 activity.sourceTimeMs 与 terminal.firstReadTimeMs 如有填写，均须满足源时间不晚于首次读取。",
+    "staticCheck 只登记获准的一份指定测试文件的静态计量检查，版本由用户提供。日期及行数是检查覆盖，invalid 表示未通过检查器结构解析的完整行。observation 只指另行授权的原路由在线受控观察；静态记录不能放行能力，也不能作为再次读取许可。",
     "只登记最少聚合事实、确有依据的降级和匿名代号；不用真实响应 ID、会话样本、路径、正文或凭据。CLI 只核对结构与内部一致性，不能证明填写者是否真的实施了授权观察。"
   ],
   "records": [
@@ -177,6 +179,130 @@
           "reason": "未证实主会话、子代理与 workflow 的归属及重放关系。",
           "fallback": "没有证据不造父子关系；仅归入可证范围，不能排除重叠则先隔离。"
         }
+      }
+    },
+    {
+      "source": "kimi",
+      "client": "Kimi Code Desktop",
+      "clientVersion": "1.7.1",
+      "platform": "macOS",
+      "staticCheck": {"kind":"single_file", "versionBasis":"user_reported", "date":"2026-12-17", "lines":51, "invalid":2, "partialTail":false},
+      "observation": {
+        "authorization": "authorized",
+        "status": "observed",
+        "date": "2026-12-18",
+        "observer": "项目协调人（observe_follow、observe_set）",
+        "authorizedScope": "普通任务两轮，另有双主会话并发测试两轮，每轮分别授权 120 秒只读跟进，均已结束。版本由用户提供。",
+        "sampleCoverage": {}
+      },
+      "originalRoute": "按约定沿用既有 CLI Proxy API；只观察本地文件，路由类别未独立核验。",
+      "fieldClues": {
+        "references": ["docs/implementation/standalone-usage-acceptance.md#version-static", "docs/implementation/standalone-usage-acceptance.md#b1-observations", "docs/implementation/standalone-usage-acceptance.md#kimi-concurrent"],
+        "concurrentFollow": "首轮两份均无新增。重新授权后原两份各新增 8 行、6 行通过结构解析，另各 2 行结构不符。2/2 个终态具完整四元键且互异，各有模型、流式时长候选和核心三桶。每文件开始与结束标记所围区间重叠 3852 ms，开始标记均无完整同键。2/2 份 usage.record 缺完整同键，首次读取分别晚于各文件终态源时间 67、66 ms。未取得可归属计数对、父引用或重放样本。",
+        "concurrentBuckets": "第二轮终态与提示分别 2/2 有 inputOther、inputCacheRead、output 和 inputCacheCreation，读缓存量均大于 inputOther，创建量正值与 inputCacheWrite 出现均为 0/2。不据此认定缓存语义或合并两类记录。",
+        "onlineFollow": "首轮新增完整行 0；第二轮 11 行中 9 行通过结构解析。1/1 终态有完整四元键、模型、流式时长候选和输出。开始及提示均缺完整同键。提示首次读到时已晚于终态源时间 26 ms，已解析记录中可归属的终态前输出计数点为 0。",
+        "usage": "一次获准的指定文件静态检查。终态及顶层提示各 6 条；各 6/6 有 inputOther、inputCacheRead、output 和 inputCacheCreation，5/6 读缓存大于 inputOther，创建量正值 0/6，inputCacheWrite 出现 0/6。",
+        "identity": "终态四元键 6/6 完整且互异，event.model 6/6 非空。6 条带模型的 usage.record 中 0 条有完整同键。",
+        "timing": "6 个开始、6 个终态；终态 time 6/6 在毫秒候选范围，llmStreamDurationMs 6/6 达到 100 门槛。"
+      },
+      "release": {
+        "historicalUsage": {"status":"unverified", "reason":"普通任务第二轮 2 行未解析，双主会话第二轮另有 4 行结构不符。未证实各桶语义、独立调用及重放稳定性。", "fallback":"只核对结构，保留缺项，不叠加模型提示。"},
+        "completionTiming": {"status":"unverified", "reason":"终态提供流式时长候选，生成区间语义待校准。", "fallback":"保留时长候选，暂不参与速度。"},
+        "liveSpeed": {"status":"unverified", "activityBeforeTerminal":"unverified", "outputCountsBeforeTerminal":"unverified", "reason":"普通与双主会话任务的开始标记均缺完整响应键。已解析的输出均在终态源时间之后首次读到，另有解析缺口。", "fallback":"等待同响应的活跃证据及可比计数。"},
+        "parentChildAttribution": {"status":"unverified", "reason":"双主会话的两个终态键互异，但可比较的会话上下文和父引用均为 0，未验证父子和重放。", "fallback":"不推断转交或重放归属。"}
+      }
+    },
+    {
+      "source": "codex",
+      "client": "Codex Desktop",
+      "clientVersion": "26.1212.42035",
+      "platform": "macOS",
+      "staticCheck": {"kind":"single_file", "versionBasis":"user_reported", "date":"2026-12-17", "lines":76, "invalid":0, "partialTail":false},
+      "observation": {"authorization":"not_authorized", "status":"not_observed", "date":null, "observer":null, "authorizedScope":null, "sampleCoverage":null},
+      "originalRoute": "设计路径为官方直连，静态检查未核实路由。",
+      "fieldClues": {
+        "references": ["docs/implementation/standalone-usage-acceptance.md#version-static"],
+        "usage": "一次获准的指定文件静态检查。last_token_usage、total_token_usage、payload.usage 各 8/8 满足五项完整及算术边界，7/7 相邻累计五项差分吻合本次量，未见 payload.token_usage。",
+        "identity": "payload.usage 的 8 个响应标识互异，8/8 有模型、回合标识且线程与会话标识匹配文件头；token_count 的 payload.response_id 0/8。",
+        "timing": "三类计量各 8/8 具带时区时间戳，2/2 个 task_complete 有 duration_ms 与 time_to_first_token_ms。"
+      },
+      "release": {
+        "historicalUsage": {"status":"unverified", "reason":"计数与响应缺少已证关联，样本未覆盖另一路 token_usage。", "fallback":"不叠加多路计量，暂停重叠不明的部分。"},
+        "completionTiming": {"status":"unverified", "reason":"任务时长与单响应生成区间的关系待验证。", "fallback":"不使用任务耗时计算生成速度。"},
+        "liveSpeed": {"status":"unverified", "activityBeforeTerminal":"unverified", "outputCountsBeforeTerminal":"unverified", "reason":"缺少在线可读时间。", "fallback":"不产生实时读数。"},
+        "parentChildAttribution": {"status":"unverified", "reason":"无分叉基线和父子并发对照。", "fallback":"不推测继承区间。"}
+      }
+    },
+    {
+      "source": "codex",
+      "client": "Codex Desktop",
+      "clientVersion": "26.1215.22330",
+      "platform": "macOS",
+      "observation": {
+        "authorization": "authorized",
+        "status": "observed",
+        "date": "2026-12-18",
+        "observer": "项目协调人（observe_follow）",
+        "authorizedScope": "复用指定测试会话执行普通任务，单次 120 秒只读跟进，已结束。版本由用户提供。",
+        "sampleCoverage": {}
+      },
+      "originalRoute": "按约定沿用官方直连；只观察本地文件，路由类别未独立核验。",
+      "fieldClues": {
+        "references": ["docs/implementation/standalone-usage-acceptance.md#b1-observations"],
+        "onlineFollow": "新增 19 条完整行，19 条通过结构解析。任务开始标记提前可见；响应计量、token_count 和任务完成标记同轮首次读到，晚于任务完成源时间 21 ms。",
+        "usage": "last_token_usage、total_token_usage、payload.usage 各 1/1 五项完整且通过包含关系算术检查。payload.token_usage 本轮未见。仅一条累计，无相邻差分。",
+        "identity": "payload.usage 1/1 有模型、回合和响应标识。token_count 0/1 有响应标识，任务起止也缺响应标识。追加范围内无会话头可比。",
+        "timing": "task_complete 1/1 带 duration_ms 和 time_to_first_token_ms。两类计量标记的源时间均早于任务完成 9 ms。"
+      },
+      "release": {
+        "historicalUsage": {"status":"unverified", "reason":"单响应与累计的覆盖关系、缓存语义及跨重放稳定性待证。", "fallback":"分列计量，重叠待核对。"},
+        "completionTiming": {"status":"unverified", "reason":"已观察到任务级计时，单响应生成区间待证。", "fallback":"生成计时留空。"},
+        "liveSpeed": {"status":"unverified", "activityBeforeTerminal":"unverified", "outputCountsBeforeTerminal":"unverified", "reason":"任务开始缺响应键，累计缺响应键，响应级计量只有一个点且与任务完成同轮读到。", "fallback":"等待同响应的活跃证据及可比计数。"},
+        "parentChildAttribution": {"status":"unverified", "reason":"本轮只覆盖普通任务续写，分叉与回放待核对。", "fallback":"保留归属未知的区间。"}
+      }
+    },
+    {
+      "source": "antigravity_app",
+      "client": "Google Antigravity App",
+      "clientVersion": null,
+      "platform": null,
+      "observation": {
+        "authorization": "not_authorized", "status": "not_observed",
+        "date": null, "observer": null, "authorizedScope": null, "sampleCoverage": null
+      },
+      "originalRoute": "保留客户端原有调用路径，未核对路由或账户。",
+      "fieldClues": {
+        "references": ["https://antigravity.google/docs/hooks/"],
+        "localFormat": "App 的公开说明包含 transcript.jsonl 路径，实际版本和计量字段待核对。",
+        "usage": "合成响应仅用于工程验收，不把上下文占用、模型配额、积分或 SDK 累计值充当独立用量。"
+      },
+      "release": {
+        "historicalUsage": {"status":"unverified", "reason":"响应身份、缓存语义和重放稳定性待核对。", "fallback":"不读取个人历史或入账。"},
+        "completionTiming": {"status":"unverified", "reason":"没有独立生成区间。", "fallback":"不估算速度。"},
+        "liveSpeed": {"status":"unverified", "activityBeforeTerminal":"unverified", "outputCountsBeforeTerminal":"unverified", "reason":"未观察终态前可归属的活动和输出计数。", "fallback":"关闭实时统计。"},
+        "parentChildAttribution": {"status":"unverified", "reason":"子任务与父任务覆盖关系未证实。", "fallback":"不合并父子计量。"}
+      }
+    },
+    {
+      "source": "antigravity_ide",
+      "client": "Google Antigravity IDE",
+      "clientVersion": null,
+      "platform": null,
+      "observation": {
+        "authorization": "not_authorized", "status": "not_observed",
+        "date": null, "observer": null, "authorizedScope": null, "sampleCoverage": null
+      },
+      "originalRoute": "保留客户端原有调用路径，未核对路由或账户。",
+      "fieldClues": {
+        "references": ["https://antigravity.google/docs/hooks/"],
+        "localFormat": "IDE 的公开说明包含 transcript.jsonl 路径，实际版本和计量字段待核对。",
+        "usage": "合成响应仅用于工程验收，不把上下文占用、模型配额、积分或 SDK 累计值充当独立用量。"
+      },
+      "release": {
+        "historicalUsage": {"status":"unverified", "reason":"响应身份、缓存语义和重放稳定性待核对。", "fallback":"不读取个人历史或入账。"},
+        "completionTiming": {"status":"unverified", "reason":"没有独立生成区间。", "fallback":"不估算速度。"},
+        "liveSpeed": {"status":"unverified", "activityBeforeTerminal":"unverified", "outputCountsBeforeTerminal":"unverified", "reason":"未观察终态前可归属的活动和输出计数。", "fallback":"关闭实时统计。"},
+        "parentChildAttribution": {"status":"unverified", "reason":"子任务与父任务覆盖关系未证实。", "fallback":"不合并父子计量。"}
       }
     }
   ]

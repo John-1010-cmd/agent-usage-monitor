@@ -35,10 +35,10 @@ impl Ledger {
         recent: Option<&mut crate::recent::Observation>,
     ) -> Result<(u64, Effects)> {
         let origin = guard_batch(tx, stream, expected_source_revision, previous, next, facts)?;
-        let mut batch = Apply::new(tx, origin);
+        let mut batch = Apply::new(tx);
         let mut flagged = 0;
         for (offset, fact) in facts {
-            flagged += u64::from(batch.accept(*offset, fact)?);
+            flagged += u64::from(batch.accept(origin, *offset, fact)?);
         }
         let effects = batch.book(recent)?;
         tx.execute(
@@ -101,6 +101,28 @@ impl Ledger {
             },
         ).optional()?.flatten())
     }
+}
+
+pub(super) fn review_steps(tx: &Transaction<'_>, facts: &[Fact]) -> Result<()> {
+    let mut batch = Apply::new(tx);
+    for fact in facts {
+        let Fact::Step {
+            turn: None,
+            step,
+            usage,
+        } = fact
+        else {
+            return Err(Error::InvalidKimiBatch);
+        };
+        if batch
+            .observe_step(None, step, StepObservation::Terminal(usage))?
+            .is_some()
+        {
+            return Err(Error::PreviewConflict);
+        }
+    }
+    batch.book(None)?;
+    Ok(())
 }
 
 fn read_checkpoint(db: &Connection, stream: &str) -> Result<Option<Checkpoint>> {
@@ -174,7 +196,6 @@ fn file_origin(stamp: &str) -> Option<&str> {
 
 struct Apply<'tx, 'db> {
     tx: &'tx Transaction<'db>,
-    origin: &'tx str,
     catalogs: CatalogSnapshots,
     effects: Effects,
     turns: BTreeSet<String>,
@@ -183,10 +204,9 @@ struct Apply<'tx, 'db> {
 }
 
 impl<'tx, 'db> Apply<'tx, 'db> {
-    fn new(tx: &'tx Transaction<'db>, origin: &'tx str) -> Self {
+    fn new(tx: &'tx Transaction<'db>) -> Self {
         Self {
             tx,
-            origin,
             catalogs: CatalogSnapshots::default(),
             effects: Effects::default(),
             turns: BTreeSet::new(),
@@ -204,7 +224,7 @@ impl<'tx, 'db> Apply<'tx, 'db> {
         Ok(step)
     }
 
-    fn accept(&mut self, offset: u64, fact: &Fact) -> Result<bool> {
+    fn accept(&mut self, origin: &str, offset: u64, fact: &Fact) -> Result<bool> {
         let (reason, measurement) = match fact {
             Fact::Ignore => return Ok(false),
             Fact::Deferred { reason, usage } => (Some(reason.as_str()), usage.as_ref()),
@@ -225,7 +245,7 @@ impl<'tx, 'db> Apply<'tx, 'db> {
                 "INSERT INTO kimi_quarantine (origin, position, fingerprint, reason, measurement) \
                  VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
                 params![
-                    self.origin,
+                    origin,
                     offset.to_string(),
                     fingerprint.as_slice(),
                     reason,

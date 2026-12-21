@@ -736,3 +736,51 @@ fn a_competing_kimi_commit_cannot_be_overwritten_by_an_old_read() {
         Some(30)
     );
 }
+
+#[test]
+fn historical_import_separates_removed_turn_from_both_new_steps() {
+    use agent_usage_monitor::{
+        preview,
+        sync::{SelectedFile, Source},
+    };
+    let files = Scratch::new();
+    let db = files.open();
+    files.append(
+        "parent",
+        &PARENT.split_inclusive('\n').take(2).collect::<String>(),
+    );
+    let parent = || files.input("parent/wire.jsonl", "parent");
+    sync_file(&db, parent(), |_, _| Some(Binding::Fallback(turn()))).unwrap();
+    files.append("parent", PARENT.split_inclusive('\n').nth(2).unwrap());
+    files.append("a", include_str!("fixtures/kimi/child-a.wire.jsonl"));
+    files.append("b", include_str!("fixtures/kimi/child-b.wire.jsonl"));
+    let plan = preview::files(
+        &db,
+        vec![
+            SelectedFile::kimi(parent(), |_, _| Some(close())),
+            SelectedFile::kimi(files.input("a/wire.jsonl", "a"), |_, _| {
+                Some(member(step(STEP_A, "fixture-child-a")))
+            }),
+            SelectedFile::kimi(files.input("b/wire.jsonl", "b"), |_, _| {
+                Some(member(step(STEP_B, "fixture-child-b")))
+            }),
+        ],
+    )
+    .unwrap();
+    let diff = plan.totals(Source::Kimi).unwrap();
+    assert_eq!(
+        (
+            diff.added.records,
+            diff.removed.records,
+            diff.corrected_after.records
+        ),
+        (2, 1, 0)
+    );
+    assert_eq!(
+        db.get("kimi", TURN).unwrap().unwrap().tokens.output,
+        Some(30)
+    );
+    plan.confirm().unwrap();
+    assert!(db.get("kimi", TURN).unwrap().is_none());
+    assert_eq!(db.events_between(ORIGIN, ORIGIN + 4000).unwrap().len(), 2);
+}

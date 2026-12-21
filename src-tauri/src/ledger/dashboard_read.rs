@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     dashboard::{Detail, Mode, PAGE_SIZE, Page, ReadError, Request, Snapshot, Source, Summary},
+    monitor::displayable_model,
     pricing::{Charge, Decimal, Tokens},
 };
 
@@ -68,13 +69,15 @@ fn read_view(
         Source::All => None,
         Source::Kimi => Some("kimi"),
         Source::Codex => Some("codex"),
+        Source::AntigravityApp => Some("antigravity_app"),
+        Source::AntigravityIde => Some("antigravity_ide"),
     };
     let mut query = tx
         .prepare(
             "SELECT first_ingest_seq, source, event_key, occurred_at_ms, session, raw_model,
                     tokens, charge
              FROM usage_events
-             WHERE occurred_at_ms IS NOT NULL AND source IN ('kimi', 'codex')
+             WHERE occurred_at_ms IS NOT NULL AND source IN ('kimi', 'codex', 'antigravity_app', 'antigravity_ide')
                AND (?1 IS NULL OR source = ?1) AND first_ingest_seq <= ?2
              ORDER BY occurred_at_ms DESC, source ASC, event_key ASC",
         )
@@ -110,6 +113,8 @@ fn read_view(
         let source = match name.as_str() {
             "kimi" => Source::Kimi,
             "codex" => Source::Codex,
+            "antigravity_app" => Source::AntigravityApp,
+            "antigravity_ide" => Source::AntigravityIde,
             _ => return Err(ReadError::LedgerUnavailable),
         };
         if seq <= 0 {
@@ -180,7 +185,7 @@ fn read_view(
     })
 }
 
-fn read_cost(text: &str) -> ReadResult<Decimal> {
+pub(super) fn read_cost(text: &str) -> ReadResult<Decimal> {
     let charge: Charge = decode_text(7, text).map_err(unavailable)?;
     let total = Decimal::parse(&charge.total).map_err(unavailable)?;
     let components = charge
@@ -245,17 +250,6 @@ fn hash_text(digest: &mut Sha256, text: Option<&str>) {
     }
 }
 
-fn displayable_model(label: &str) -> bool {
-    label.len() <= 96
-        && label
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && label.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'@' | b'+' | b'-')
-        })
-}
-
 fn session_mark(source: &str, session: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"dashboard-session-v1\0");
@@ -264,7 +258,7 @@ fn session_mark(source: &str, session: &str) -> String {
     hex(&digest.finalize()[..6])
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
@@ -272,7 +266,7 @@ fn hex(bytes: &[u8]) -> String {
     encoded
 }
 
-fn counter(text: &str) -> ReadResult<i64> {
+pub(super) fn counter(text: &str) -> ReadResult<i64> {
     if text.len() > 19 {
         return Err(ReadError::InvalidRequest);
     }

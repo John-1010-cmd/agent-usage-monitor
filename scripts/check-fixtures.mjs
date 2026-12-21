@@ -3,7 +3,10 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const sources = ["kimi", "codex", "claude"];
+const scenarioSources = ["kimi", "codex", "claude"];
+const desktopClients = new Map([["antigravity_app", "Google Antigravity App"],
+  ["antigravity_ide", "Google Antigravity IDE"]]);
+const sources = [...scenarioSources, ...desktopClients.keys()];
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -306,12 +309,27 @@ function checkCapabilities() {
   for (const [index, record] of registry.records.entries()) {
     const at = `${where}.records[${index}]`;
     requireThat(isObject(record) && sources.includes(record.source), at, "未识别的来源");
+    if (desktopClients.has(record.source)) {
+      requireThat(record.client === desktopClients.get(record.source), at, "客户端名称不匹配");
+    }
     requireThat(record.clientVersion === null || isText(record.clientVersion), at, "版本须为非空字符串或 null");
     const key = JSON.stringify([record.source, record.clientVersion, record.platform]);
     requireThat(!keys.has(key), at, "同来源、版本、平台的登记重复");
     keys.add(key);
     registered.add(record.source);
-    const { observation } = record;
+    const { observation, staticCheck } = record;
+    if (staticCheck !== undefined) {
+      const atCheck = `${at}.staticCheck`;
+      requireThat(isObject(staticCheck) && staticCheck.kind === "single_file"
+        && staticCheck.versionBasis === "user_reported" && isText(record.clientVersion) && isText(record.platform)
+        && Object.keys(staticCheck).every(key => ["kind", "versionBasis", "date", "lines", "invalid", "partialTail"].includes(key)),
+      atCheck, "单文件静态检查仅登记指定版本、日期和聚合覆盖");
+      const { date, lines, invalid, partialTail } = staticCheck;
+      const parsed = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(date) ? new Date(`${date}T00:00:00Z`) : null;
+      requireThat(parsed && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date
+        && isCount(lines) && isCount(invalid) && invalid <= lines && typeof partialTail === "boolean",
+      atCheck, "须登记有效日期、完整行数、未解析行数和尾行状态");
+    }
     requireThat(isObject(observation) && ["not_observed", "observed"].includes(observation.status),
       `${at}.observation.status`, "必须为 not_observed 或 observed");
     requireThat(["not_authorized", "authorized"].includes(observation.authorization),
@@ -368,8 +386,9 @@ function checkCapabilities() {
         requireThat(isText(evidence.cacheSemantics), `${evidenceAt}.cacheSemantics`,
           "须说明缓存包含关系，未知时明确留未知");
       }
-      if (field === "parentChildAttribution" && item.status === "supported") {
-        requireThat(isText(evidence.identityBasis), `${evidenceAt}.identityBasis`, "须摘要说明父子和事件的归属依据");
+      if (["historicalUsage", "parentChildAttribution"].includes(field) && item.status === "supported") {
+        requireThat(isText(evidence.identityBasis), `${evidenceAt}.identityBasis`,
+          field === "historicalUsage" ? "须说明独立计量和稳定事件键的依据" : "须摘要说明父子和事件的归属依据");
         requireThat(isText(evidence.replayBasis), `${evidenceAt}.replayBasis`, "须摘要说明如何区分重放与新事件");
       }
       if (field === "completionTiming" && item.status === "measured") {
@@ -378,6 +397,10 @@ function checkCapabilities() {
       }
       if (field === "completionTiming" && item.status === "estimated") {
         requireThat(evidence.timingBasis === "session_timeline", `${evidenceAt}.timingBasis`, "估算须标明会话时间线依据");
+      }
+      if (field === "completionTiming" && ["measured", "estimated"].includes(item.status)) {
+        requireThat(evidence.timingScope === "response_generation", `${evidenceAt}.timingScope`,
+          "计时须限定于单响应生成区间，不能使用整项任务时长或首字等待");
       }
     }
     const { liveSpeed } = record.release;
@@ -395,6 +418,10 @@ function checkCapabilities() {
     requireThat(readMode === "online_follow", `${liveAt}.readMode`, "须取自在线实际跟读，不接受历史补扫或 mtime");
     requireThat(isObject(terminal) && isCount(terminal.sourceTimeMs), `${liveAt}.terminal.sourceTimeMs`,
       "须登记终态发生的源时间（相对毫秒）");
+    if (terminal.firstReadTimeMs !== undefined) {
+      requireThat(isCount(terminal.firstReadTimeMs) && terminal.firstReadTimeMs >= terminal.sourceTimeMs,
+        `${liveAt}.terminal.firstReadTimeMs`, "终态首次读取时间须为不早于终态源时间的相对毫秒");
+    }
     const { responseAlias } = terminal;
     requireThat(isText(responseAlias), `${liveAt}.terminal.responseAlias`, "须用匿名代号标明响应归属");
     if (verifyActivity) {
@@ -402,6 +429,10 @@ function checkCapabilities() {
         `${liveAt}.activity.responseAlias`, "活跃必须属于同一响应");
       requireThat(isCount(activity.firstReadTimeMs) && activity.firstReadTimeMs < terminal.sourceTimeMs,
         `${liveAt}.activity.firstReadTimeMs`, "活跃须在终态实际发生前已读到");
+      if (activity.sourceTimeMs !== undefined) {
+        requireThat(isCount(activity.sourceTimeMs) && activity.sourceTimeMs <= activity.firstReadTimeMs,
+          `${liveAt}.activity.sourceTimeMs`, "活跃源时间须为不晚于首次读取的相对毫秒");
+      }
     }
     if (!verifyCounts) continue;
     requireThat(Array.isArray(counts) && counts.length >= 2, `${liveAt}.counts`,
@@ -422,9 +453,30 @@ function checkCapabilities() {
         `${pointAt}.cumulativeOutputTokens`, "累计输出 Token 须为非负安全整数且不得回退");
       previous = point;
     }
+    if (liveSpeed.status === "supported") {
+      const hasLivePair = counts.some(({ firstReadTimeMs: now }, index) => {
+        // 源时间已严格递增，遇到窗外点即可停止；迟到点则跳过。
+        for (let i = index - 1; i >= 0 && counts[i].sourceTimeMs > now - 5000; i--) {
+          if (counts[i].firstReadTimeMs <= now) return true;
+        }
+        return false;
+      });
+      requireThat(hasLivePair, `${liveAt}.counts`, "须有按序读到的两个计数点在后点首次读到时同处最近五秒内");
+    }
   }
-  requireThat(registered.size === sources.length, where, "三种来源须分别登记");
-  console.log(`[静态通过] 三来源能力登记，共 ${keys.size} 条；未观察的能力未放行`);
+  requireThat(registered.size === sources.length, where, "五种来源须分别登记");
+  console.log(`[静态通过] 五来源能力登记，共 ${keys.size} 条，未观察的能力未放行`);
+  if (process.argv.length > 2) {
+    const [flag, source, version, platform] = process.argv.slice(2);
+    requireThat(process.argv.length === 6 && flag === "--capabilities" && sources.includes(source)
+      && isText(version) && isText(platform), where, "用法：--capabilities 来源 客户端版本 平台");
+    const match = registry.records.find((record) => record.source === source && record.clientVersion === version
+      && record.platform === platform);
+    const status = match?.observation.status === "observed" ? "已登记观察"
+      : match?.staticCheck ? "仅静态取证" : "无匹配观察";
+    const states = Object.keys(allowedStatuses).map((field) => `${field}=${match?.release[field].status ?? "unverified"}`);
+    console.log(`[${status}] ${states.join(" ")}`);
+  }
 }
 
 console.log("M0 静态夹具检查（仅合成数据的契约与预期算术）");
@@ -435,7 +487,7 @@ try {
   process.exitCode = 1;
 }
 const scenarioIds = new Set();
-for (const source of sources) {
+for (const source of scenarioSources) {
   try {
     const summary = checkScenario(source, scenarioIds);
     console.log(`[静态通过] ${source}：${summary}`);
@@ -445,4 +497,30 @@ for (const source of sources) {
     process.exitCode = 1;
   }
 }
-console.log("[未验收] 不执行 Adapter 或账本重放，不证明收敛、断点恢复、实际客户端字段、计时或刷盘；AC0-01/02 仍须另行授权取证。");
+for (const [source, client] of desktopClients) {
+  try {
+    const app = source === "antigravity_app";
+    const raw = readFixture(["antigravity", app ? "app.jsonl" : "ide.jsonl"], client);
+    const lines = raw.split("\n");
+    requireThat(lines.length === 3 && lines.pop() === "", client, "须有两条完整合成行");
+    const [first, second] = lines.map(line => readSafely(client, "无效 JSON", () => JSON.parse(line)));
+    requireThat([first, second].every(r => r?.type === "aum.antigravity.response.v1"
+      && r.source === source && r.conversationId === "demo-session"), client, "合成来源不匹配");
+    requireThat(first.responseId === "demo-first" && first.modelName === "gemini-example"
+      && first.usage.output === (app ? 7 : 9), client, "响应计量与约定不符");
+    if (app) {
+      const {newInput, cacheRead, cacheWrite, totalInput} = first.usage;
+      requireThat([newInput, cacheRead, cacheWrite].every(isCount)
+        && newInput + cacheRead + cacheWrite === totalInput && totalInput === 15
+        && lines[0] === lines[1], client, "输入桶或重放不一致");
+    } else {
+      requireThat(Object.keys(first.usage).length === 1 && second.responseId === "unattested",
+        client, "缺项或未证记录发生变化");
+    }
+    console.log(`[静态通过] ${client} 独立合成响应与预览边界`);
+  } catch (error) {
+    console.error(`[静态失败] ${error instanceof FixtureError ? error.message : client + " 合成输入异常"}`);
+    process.exitCode = 1;
+  }
+}
+console.log("[未验收] 不执行 Adapter 或账本重放，不证明收敛、断点恢复、实际客户端字段、计时或刷盘。AC0-01/02 仍须另行授权取证。");

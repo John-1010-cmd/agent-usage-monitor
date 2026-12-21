@@ -3,6 +3,53 @@ use agent_usage_monitor::{ledger::Effects, preview::scan_files, sync::Source};
 use std::ops::ControlFlow::Continue;
 
 #[test]
+fn reader_lock_wait_counts_towards_confirmation_age() {
+    use agent_usage_monitor::preview::files;
+    use rusqlite::{Connection, ErrorCode};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let run = Run::new();
+    let ledger = run.ledger();
+    run.put("wire.jsonl", row(WIRE, 2));
+    let path = run.0.join("usage.sqlite3");
+    let reader = Connection::open(&path).unwrap();
+    reader
+        .execute_batch("PRAGMA journal_mode=DELETE; BEGIN; SELECT * FROM sqlite_schema;")
+        .unwrap();
+    let probe = Connection::open(&path).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let select = || vec![run.kimi("wire.jsonl", "a")];
+    let plan = files(&ledger, select()).unwrap();
+    let ttl = Duration::from_millis(300);
+    let result = thread::scope(|scope| {
+        scope.spawn(move || {
+            let start = Instant::now();
+            loop {
+                match probe.execute_batch("SELECT * FROM sqlite_schema;") {
+                    Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => break,
+                    Err(e) => panic!("unexpected lock probe error: {e}"),
+                    Ok(()) => {
+                        assert!(start.elapsed() < Duration::from_secs(4));
+                        thread::yield_now();
+                    }
+                }
+            }
+            thread::sleep(ttl);
+            reader.execute_batch("ROLLBACK").unwrap();
+        });
+        plan.confirm_within(ttl)
+    });
+    assert_eq!(result.unwrap_err(), Failure::PreviewExpired);
+    assert_eq!(ledger.cursor("kimi", "a").unwrap(), 0);
+    assert_eq!(ledger.source_revision("kimi").unwrap(), 0);
+    files(&ledger, select()).unwrap().confirm().unwrap();
+    assert!(files(&run.ledger(), select()).unwrap().changes().is_empty());
+}
+
+#[test]
 fn archive_replay_is_folded_but_equal_amounts_with_distinct_ids_remain_separate() {
     let run = Run::new();
     let first = codex_pair();

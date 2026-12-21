@@ -1,8 +1,64 @@
-# 独立使用统计应用｜交付路线图
+# Agent Usage Monitor（AUM）｜交付路线图
 
-**2026-12-17 · 排期已确认，Alpha 待集成验收。** 先在 macOS 上用隔离的合成数据跑通「采集 → 账本 → 看板」，再按客户端版本验证真实用量。历史查询、界面和实时统计可以并行开发，不再等所有来源都验证完才开始做看板。
+**2026-12-21 · 本机 Beta 进行中，候选版已支持多来源概览及子代理、分叉的全量只读统计，可显式保存本机价格，个人账本写入仍未开放。** [Beta 后续工单与四组分工](#beta-parallel) · [Beta 运行与复验](standalone-usage-plan.md#macos-beta) · [Beta 实测记录](standalone-usage-acceptance.md#beta-evidence) · [已通过的 macOS Alpha](standalone-usage-acceptance.md#alpha-evidence)。已完成[两份指定测试会话的一次静态取证](standalone-usage-acceptance.md#version-static)和[受控跟读工具的合成验收](standalone-usage-acceptance.md#follow-evidence)。[B1 普通任务观测](standalone-usage-acceptance.md#b1-observations)已完成两端首批对照；[B2 离线格式核对](standalone-usage-acceptance.md#b2-review)已接入主窗口。[多文件受控核对](standalone-usage-plan.md#beta-set)已接通分文件时间线、父引用和跨文件重放比较。[本轮全量统计](standalone-usage-acceptance.md#parallel-history)已核对历史记录的独立计量及归属。精确版本的并发及重放准入另验，个人数据写入和持续采集尚未启用。
 
 本页管交付顺序和分工。[产品设计](../design/standalone-usage-design.md)管计量口径与交互，[实施计划](standalone-usage-plan.md)保留 M0–M5 工单、实现细节与复验命令，[验收附录](standalone-usage-acceptance.md)记录 AC 用例和实际证据。里程碑可跨工单，**通过 Alpha 不等于放行 M1、M2 或任何真实客户端能力**。
+
+## 本机 Beta 进行清单
+
+已完成跨来源型号去重、明细计时筛选和应用图标更新。[验收附录](standalone-usage-acceptance.md#model-timing-icons)区分正文、整次响应与任务级计时。
+
+**当前候选版**按[三来源与菜单显示](standalone-usage-plan.md#three-sources)收拢。Kimi Code、Codex 和 Antigravity App 均读取全部历史，默认显示今日。菜单与概览统一使用万、亿简写。移除 IDE、抽样及合成入口，统计设置仅保留前台刷新与菜单显示。[集中验收结果](standalone-usage-acceptance.md#three-sources)。
+
+**前批计时与价格**见[响应与正文计时、价格持久化](standalone-usage-acceptance.md#response-timing)。已完成 Antigravity App 会话计时与原生用量对照、Codex 正文速度及多响应归属检查、概览与菜单分开显示两种速度、显式保存和移除价格、隔离重启验证。Codex 已有的完整响应计时入口继续等待独立时长字段。前台统计不授予后台采集能力。
+
+[前批模型与费用](standalone-usage-acceptance.md#model-performance)已覆盖 Kimi 步骤型号与流式估算、匿名请求异常、逐小时用量、GPT 与 Gemini 参考价及菜单刷新。
+
+**上一版**见[今日与模型统计](standalone-usage-acceptance.md#model-tokens)。本机统计按来源、型号和档位列出总量、非缓存输入、缓存读取和输出，支持请求明细及部分型号的参考估价。默认今日。没有直接证据的错误归属、模型、时延和费用保留未知。
+
+**前批进展**见[五组并行开发与集中验收](standalone-usage-acceptance.md#parallel-history)。Kimi Code 按会话内启动关系核对子代理，Codex 核对线程、会话、父引用和独立响应，覆盖现行及归档的主会话、子代理和分叉。保留证据不足的缺口。Antigravity App 已识别原生步骤计量。真实版本准入、个人写入、后台采集与登录项分别判断，个人数据或系统设置变更必须先征得同意。
+
+**五组交付范围**详见[实施记录](standalone-usage-plan.md#parallel-history)。只读汇总已扩展到用户授权的子代理与分叉目录。持久化服务的真实版本登记、个人历史导入与持续采集沿用独立的授权和验收流程。历史流式时长估算不代表在线生成速度。菜单栏仅显示已提交的窗口汇总，安装前检查不负责安装。
+
+**macOS 界面**已按[主窗口交互](../design/standalone-usage-design.md#macos-主窗口交互)调整侧边栏、筛选、工具栏和历史明细。真实授权范围不变。
+
+**本轮 A、C、D、E 的开发范围**见[主窗口操作与隔离账本](standalone-usage-plan.md#beta-connected)及[集中验收](standalone-usage-acceptance.md#beta-connected)。主窗口已接入逐来源读取、逐组预览与回执、单独跟读、暂停恢复、立即补扫和七项维护。使用交互模式时从空账本开始。仅在本次隔离环境和固定合成文件上开放。
+
+**早期隔离验证**曾分别检查 Google Antigravity App 和 IDE，详见[历史记录](standalone-usage-acceptance.md#antigravity-beta)。当前候选版仅保留 App。
+
+[前批账本与桌面验收](standalone-usage-acceptance.md#beta-owner)通过 Rust 490 项、Node 214 项、终端 14 组、macOS 只读窗口 5 场、采集看板 15 组和生命周期 6 组。[更早专项记录](standalone-usage-acceptance.md#beta-offline-queue)仅对应当时的工作树。
+
+| 顺序 | 负责人、交付和复验条件 | 当前状态 |
+| --- | --- | --- |
+| P0 · B1.3–B1.5 | 协调人按精确版本和原路由，分别观察并发、父子及归档重放。 | [Kimi 1.7.1 双主会话](standalone-usage-acceptance.md#kimi-concurrent)两轮已结束，第二轮各 1 个终态，键互异。两份均已归档，缺同一响应的归档前后对照，无需恢复。可选的[同文件两次核对](standalone-usage-plan.md#beta-archive)已通过合成验收。[只读统计](standalone-usage-acceptance.md#parallel-history)已覆盖两端父子任务和 Codex 分叉。指定版本的并发、跨归档对照仍缺证，不阻塞前台历史读取。 |
+| P0 · B1.6–B1.8 | 协调人核对独立身份、缓存、生成区间、活跃与计数，逐项登记。 | 已加强历史和计时证据检查。两端四项能力仍待验证，实时缺证不阻塞历史。 |
+| P1 · B2 / B3 | 协调人和桌面组对照合成预览与入账，核对估价、过期、重载、取消、无重复。 | [隔离验证](standalone-usage-acceptance.md#b4-isolated)已覆盖独立键、同键合并、未变、费用分母、同文件别名、持锁过期和重开。Codex 两入口均拒绝错位计量和分叉父键冲突。匿名字段预览已可用。[逐文件核验入口](standalone-usage-plan.md#parallel-history)已连接受控预览及增量读取，真实版本仍需 B1 证据登记。个人写账和持续采集须另行确认。 |
+| P1 · B4 并行 | A 组验证完整前缀和路径，B 组测十万条 IPC，D 组诊断窗口时序，协调人负责取消指纹和集成。 | [专项结果](standalone-usage-acceptance.md#b4-isolated)含 64 MiB、十万次取消及十万条真实 WebView IPC 热查 P95 118 ms。已修复跨坏行测速、发现期间时钟跳变和同代取消复活。已复现页面隐藏造成两种原断言失败，合成驱动修复后通过 120 轮。旧偶发的唯一原因仍未证实。 |
+| P2 · B4 桌面 | 桌面组验证价格覆盖、删除、失效、补价冻结，采集组核对在途退出与补读。 | 价目无变化时只读，已验合成 AppKit 在途退出与重开。安装版 Dock、真实睡眠、登录行为和多日资源曲线待验。 |
+| M3 · 数据维护 | 备份时点、账本版本和价目一致，重建须逐键核对。 | 可信 Rust 入口已支持分页补价、私有目录、v6 快照、恢复与 Codex 重建候选、新代激活、回退及 v1–v5 独立迁移。隔离窗口已接入分项写入，系统级写满及真实断电恢复仍待验证。 |
+| M4 · 安装准备 | 独立标识、本地构建、安装和回退。 | 本批 arm64 候选 .app 已离线组装并通过静态核对和安装预检。前批曾独立启动核验真实 Codex 匿名统计，⌘W 后重开保留样例，⌘Q 正常退出。本批隔离脚本已通过 AppKit 隐藏、恢复与退出，安装后 Dock、登录、睡眠与回退待验。签名、公证和发布另行授权。Windows 在 macOS 之后。 |
+
+### 本批开发分工与交接
+
+| 模块 | 已写入工作树 | 集中验收重点 |
+| --- | --- | --- |
+| Google Antigravity | 候选版保留 App 的前台计量和历史计时 | 核对概览和单来源只扫描 App，筛选与菜单不再包含 IDE。 |
+| 版本与来源 | 三个精确版本的能力判定、来源引导和故障诊断 | 个人账本和后台采集的版本准入仍关闭。前台只读统计与版本准入独立，历史、计时、实时与父子分项判断。 |
+| 导入与采集 | 分组、完整前缀复核、组内取消及回滚、原生暂停、恢复、立即补扫 | 先后确认两组，旧预览失效，重开无重复。暂停与睡眠交叉时不复活旧速度。 |
+| 价目与维护 | 内存草稿、按页补价、独占打开、快照清单、恢复和逐键重建 | 价目漂移、缺键、历史冲突和并发写入应拒绝旧操作。失败后保留原账。 |
+| 集成 | 独立候选配置与一次集中验收脚本 | 一次核心回归后串行运行四组窗口。候选构建和安装单列。 |
+
+主窗口分项权限开发已获授权。本机日志只读统计已获授权。正式导入、后台跟进及系统设置变更仍需事先统一确认。当前阶段无需恢复已归档的 Kimi 会话。
+
+<a id="beta-authorizations"></a>
+### 待确认范围
+
+| 范围 | 拟议边界与风险 |
+| --- | --- |
+| 桌面命令开发（已获授权） | 仅限打包在应用内的主窗口。读写按用途拆分，账本服务仅用于交互式隔离调试。候选版在用户确认后可保存或移除独立价格配置。网页无法指定文件或传入命令执行器。 |
+| 真实版本专项核对 | 每轮明确指定客户端、准确版本、原调用路径、专用测试文件、字段、读取上限和方式。先静态核对必要的结构和计量证据，确需观察时序才再做限时跟读。无需恢复旧 Kimi 归档。 |
+| 个人使用 | 已允许全量只读统计，含子代理和分叉。创建正式账本与导入、后续持续采集分别确认，不能沿用测试取证授权。 |
+| 维护与系统 | 真实价目保存、历史补价、快照及切换均在看过影响后确认。登录注册只针对装好的当前应用。安装、登录项、发布各自独立，不随上述授权启用。 |
 
 ## 五个交付里程碑
 
@@ -16,10 +72,41 @@
 
 Claude Code 继续做[离线合成回放](standalone-usage-plan.md#m1-claude-replay)，不要求用户安装或订阅，不阻塞 Kimi、Codex 试用。首版三来源目标保留；未取证的版本不得宣称已支持。真实版本验证、读取个人日志、确认历史导入和持续采集各自需要明确授权，之前的一次性观察不复用。
 
-<a id="alpha"></a>
-## 当前执行顺序：macOS Alpha
+<a id="beta"></a>
+## 本机 Beta · 实施顺序与当前状态
 
-**起点。** [限定目录发现](standalone-usage-plan.md#m1-discovery)和[多轮对账](standalone-usage-plan.md#m1-directory-rounds)只做预览；[单次同步](standalone-usage-plan.md#m1-sync-once)可以写显式文件的隔离账本；[最近完成](standalone-usage-plan.md#m1-recent)已有 Kimi 合成样本。当前[主窗口](../../src-tauri/src/dashboard_ipc.rs)只读历史、最近成功时间和内置预览。缺的是同一次运行中，从文件追加到窗口更新的验证。
+| 顺序 | 已有可验收成果 | 下一项 |
+| --- | --- | --- |
+| 1 · Kimi、Codex 按版本取证 | [普通任务跟读](standalone-usage-acceptance.md#b1-observations)：Kimi 1.7.1 第二轮取得 1 个带模型的终态；Codex 26.1215.22330 取得 1 份带模型的响应计量。两端合格实时计数对均为 0 组。Codex 26.1212.42035 仅有[静态证据](standalone-usage-acceptance.md#version-static)。 | 下一轮先在同一客户端的指定专用文件验证并发或父子任务，再单列父子／归档快照核对。独立用量、重放键、缓存与生成区间分开取证，活跃和终态前计数独立验证。 |
+| 2 · 先预览再确认 | [B2 离线格式核对](standalone-usage-plan.md#beta-review)接入主窗口：合成 Kimi 新增已知 160、Codex 90 补正至 200。两端计时覆盖 0/1。另有独立终端合成确认演示。 | 在 M0 对应能力验证后再授权个人历史只读核对；正式入账与日常跟进各需单独授权。主窗口确认需先确认写权限。 |
+| 3 · macOS 生命周期 | 同隔离根独占和二次启动恢复、关闭隐藏、AppKit reopen、最小化、明确退出、重开补读。合成提交中退出保留 256 条，重开补 1 条。 | 独立安装后的 Dock、真实睡眠、登录及菜单与快捷键验收。 |
+| 4 · 本地价格与性能 | 已验合成价目与冻结、异常回退、完整前缀复核及取消索引。十万条 release 示例真实 IPC 热查 P95 118 ms。 | 补测多文件增长、长期资源占用及 AC4-03 安装候选包。 |
+
+[前轮多文件专项隔离验收](standalone-usage-acceptance.md#b1-set)通过 Rust 395、Node 172 和新增终端 7 组。原生窗口 5 场、看板 10 组和生命周期 5 组最终通过。`power_cycle` 首轮失败，专项 5 次及全套复跑均通过，原因待查。
+
+[B0 四组与集成已完成](standalone-usage-acceptance.md#follow-evidence)：Rust 348、Node 166，限时跟读终端 4 组通过。指定版本静态取证后复验：Rust 330、Node 161，5 场旧主窗口通过。此前 Beta 合成回归：Rust 327、Node 160；旧主窗口 5 场、采集与看板 9 组、生命周期 5 组及终端确认通过。[隔离操作与实现](standalone-usage-plan.md#macos-beta) · [验收数据、一次偶发失败与待验项](standalone-usage-acceptance.md#beta-evidence)。
+
+<a id="beta-parallel"></a>
+### Beta 后续工单与交接顺序
+
+| 工单／负责人 | 交付与验收 | 前置条件 |
+| --- | --- | --- |
+| B0-A · 文件跟进 | 单个显式文件建立末端基线，跳过跨启动残行；验证重读、换档、改写、链接和读量限制。 | 隔离合成文件 |
+| B0-B · 计量结构 | 复用同一解析过程，核对 Kimi 步骤与提示、Codex 四路计量的字段覆盖、显式键和坏行断段。 | 合成夹具 |
+| B0-C · 操作入口 | 限时终端、明确启动和就绪提示、到期停止；合成进程验追加、脱敏、拒绝与超时。 | 与 A/B 并行，集成时接同一文件计量入口 |
+| B0-D · 证据检查 | 复核相同响应的源时间、首次读取、终态、累计连续性和五秒窗；独立保留活跃与计数子结论。 | 合成登记副本 |
+| B0 集成 · 协调人 | 对齐相对时钟与运行内匿名键；审查四组变更，核对离线回归和证据边界。 | A–D 专项合流 |
+| B1 · 多文件取证工具 | A 固定文件与快照复核，B 核对键冲突和父引用，C 集成分模式终端与隔离烟测，D 分类坏行。协调人接入共同时钟、两端取证字段和跨文件分母。 | [隔离验收](standalone-usage-acceptance.md#b1-set) · [操作与限制](standalone-usage-plan.md#beta-set) |
+| B1 · 版本观察 | 协调人逐客户端跟进专用测试文件；先普通任务，再按授权做并发／父子、重放与归档。分别登记历史用量、生成计时、实时与父子归属。 | 每次明确指定文件（含获准复用的测试会话）、任务范围、时限与原路径，见 [AC0](standalone-usage-acceptance.md#m0) |
+| B2 · 离线核对（已完成） | A 做 Kimi 嵌套终态和证据匹配，B 做 Codex 响应计量及未配对计数隔离，C 展示新增／补正／撤销与覆盖，D 统一速度准入并验证历史补读。协调人集成只读文件、内存投影、回包及原生窗口。 | [隔离验收](standalone-usage-acceptance.md#b2-review)：Rust 367、Node 172、窗口 5 场、看板 10 组、生命周期 5 组 |
+| B2 · 个人历史核对（待验证） | 先补 B1 真实跨重放键、独立归属、缓存口径与计时证据；按通过的能力逐项映射。首批限定范围内逐键核对，记录差异、未配对及缺口。 | 对应版本证据和个人历史只读授权；窗口能力单独确认 |
+| B3 · 导入与跟进 | 协调人把确认绑定到预览范围与账本代；A 验事务与重启，B 逐键对账，C 验取消和过期，D 验终态与并发隔离。 | 先核对 B2，正式写账和持续采集分开授权 |
+| B4 · 桌面与负载 | A 验在途退出和增量复核成本，B 测十万条 IPC，C 核对隐藏、Dock、价目与恢复，D 测取消指纹和长时内存。 | 隔离场景可提前；真机操作及候选构建按 [AC4](standalone-usage-acceptance.md#m4) 单列 |
+
+<a id="alpha"></a>
+## macOS Alpha 执行记录
+
+**起点。** [限定目录发现](standalone-usage-plan.md#m1-discovery)和[多轮对账](standalone-usage-plan.md#m1-directory-rounds)只做预览；[单次同步](standalone-usage-plan.md#m1-sync-once)可以写显式文件的隔离账本；[最近完成](standalone-usage-plan.md#m1-recent)已有 Kimi 合成样本。基线 `61670bd` 的[主窗口](../../src-tauri/src/dashboard_ipc.rs)只读历史、最近成功时间和内置预览。现已通过[隔离启动器](../../scripts/alpha_macos.py)在同一次运行中完成文件追加、事务提交和窗口刷新；原只读入口保留。
 
 ### 先定共享接口
 
@@ -38,7 +125,7 @@ Claude Code 继续做[离线合成回放](standalone-usage-plan.md#m1-claude-rep
 | C · 桌面看板 | 用共享样例在主窗口完成筛选、翻页、冻结和过期重载；区分未运行、扫描中、部分覆盖和空结果。 | 负责 [React 看板](../../src/features/dashboard/DashboardScreen.tsx)、样式与页面测试。接入趋势、用量记录／来源统计／模型统计三个页签、自动刷新提示及独立实时区。页面只格式化统计值。 |
 | D · 实时统计 | 用虚拟时钟验证三路独立响应和两种无值状态；终态、取消、重置、过期能清除旧值。 | 基于 [recent](../../src-tauri/src/recent.rs) 和独立响应状态实现五秒窗、按筛选取最近完成及实时查询测试。由 A 提供跟进与补读的区别，D 不另开文件或写账。 |
 
-**共享文件只由主协调人合并。** 包括 SQLite 迁移和写事务、Rust／TypeScript 共享类型、Tauri 命令与权限、模块注册、依赖和锁文件。各组交回变更范围、专项检查结果、未验项和需要协调的接口变动。涉及同一文件先约定唯一修改人。并行前建议建立可回退的本地 Git 基线，提交须单独同意；Swarm 由用户手动开启，未开启时也可按相同分工逐项交付。
+**集成分工。** 主协调人管理 SQLite 迁移和写事务、Rust／TypeScript 共享类型、Tauri 命令与权限、模块注册、依赖和锁文件。四组完成专项回归后合流。仅建立了经授权的本地初始提交 `61670bd`，后续提交另行确认。
 
 ### 集成顺序
 
@@ -50,9 +137,9 @@ Claude Code 继续做[离线合成回放](standalone-usage-plan.md#m1-claude-rep
 <a id="alpha-checks"></a>
 ## Alpha 验收清单
 
-以下均为待验收的集成结果。任一项未通过，保留未完成状态并记录原因。
+本机实跑 Rust **306** 项、Node **157** 项、原 5 场只读窗口和新增 7 组合成场景（10 次启动）。[验收附录](standalone-usage-acceptance.md#alpha-evidence)按场景区分虚拟时钟、系统时钟、窗口与账本证据。
 
-- [ ] **采集到窗口**（[AC1-01](standalone-usage-acceptance.md#m1)、AC3-03 部分）：首次导入、运行中追加、归档重放、重启后逐键核账；半行不越过，缺目录或无权限不显示为零用量，不错误推进对应来源的成功时间。
-- [ ] **三种速度分开**（[AC2-01/02](standalone-usage-acceptance.md#m2)）：三路进行中分别为 `60/40/45 tok/s`，终态合计输出 290。另组样本最近完成中位数为 `30 tok/s`，范围平均为 `32 tok/s`；固定历史范围只显示范围平均。不以文件变化推断活跃。
-- [ ] **历史可对账**（AC2-03/04）：三页签、趋势、总览和明细在同快照下相符。核对跨页同刻、补读、过期、跨午夜和夏令时重复小时；费用缺项不作为零价。
-- [ ] **隔离与回归**（[AC3-04](standalone-usage-acceptance.md#m3) 部分）：验证只读合成来源、仅写隔离应用数据，用户账本、客户端配置和旧库不参与；默认无外连或监听，诊断不带正文、路径或凭据。原有只读桌面场景与新增集成场景分别留证。
+- [x] **采集到窗口**（[AC1-01](standalone-usage-acceptance.md#m1)、AC3-03 部分）：首次导入、运行中追加、归档重放、重启后逐键核账；半行不越过，缺目录或无权限不显示为零用量，不错误推进对应来源的成功时间。
+- [x] **三种速度分开**（[AC2-01/02](standalone-usage-acceptance.md#m2)）：三路进行中分别为 `60/40/45 tok/s`，终态合计输出 290。另组样本最近完成中位数为 `30 tok/s`，范围平均为 `32 tok/s`；固定历史范围只显示范围平均。不以文件变化推断活跃。
+- [x] **历史可对账**（AC2-03/04）：三页签、趋势、总览和明细在同快照下相符。核对跨页同刻、补读、过期、跨午夜和夏令时重复小时；费用缺项不作为零价。
+- [x] **隔离与回归**（[AC3-04](standalone-usage-acceptance.md#m3) 部分）：验证只读合成来源、仅写隔离应用数据，用户账本、客户端配置和旧库不参与；默认无外连或监听，诊断不带正文、路径或凭据。原有只读桌面场景与新增集成场景分别留证。

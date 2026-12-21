@@ -488,3 +488,33 @@ fn malformed_tokens_and_unproven_identity_stop_at_the_last_committed_prefix() {
         );
     }
 }
+
+#[test]
+fn inline_terminal_model_requires_explicit_evidence_and_no_indirect_pairing() {
+    for attested in [false, true] {
+        let run = Run::new();
+        run.append(&line(2).replace("\"usage\":", "\"model\":\"synthetic-direct\",\"usage\":"));
+        let db = run.open();
+        let profile = Profile {
+            input_other_is_new: false,
+            stream_is_generation: false,
+            ..profile()
+        };
+        let selection = SelectedFile::kimi_nested(run.input("one"), profile, move |_| {
+            Some(if attested {
+                Evidence::IndependentWithModel(step())
+            } else {
+                Evidence::Independent(step())
+            })
+        });
+        let report = sync_once(&db, &mut [selection]);
+        assert_eq!(report.kimi.effects().inserted, 1);
+        let booked = db.get("kimi", &step().key(SESSION)).unwrap().unwrap();
+        assert_eq!(
+            booked.raw_model.as_deref(),
+            attested.then_some("synthetic-direct")
+        );
+        assert_eq!(booked.tokens.new_input, None);
+        assert_eq!(booked.tokens.cache_write, None);
+    }
+}

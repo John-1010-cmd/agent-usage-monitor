@@ -4,12 +4,18 @@
 mod discovery;
 #[path = "sync_once/effects.rs"]
 mod effects;
+#[path = "sync_once/import.rs"]
+mod import;
+#[path = "sync_once/import_batch.rs"]
+mod import_batch;
 #[path = "sync_once/multi_preview.rs"]
 mod multi_preview;
 #[path = "sync_once/preview.rs"]
 mod preview;
 #[path = "sync_once/recent.rs"]
 mod recent;
+#[path = "sync_once/review.rs"]
+mod review;
 #[path = "sync_once/scan.rs"]
 mod scan;
 #[path = "sync_once/success.rs"]

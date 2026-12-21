@@ -1,0 +1,89 @@
+#price-manager {
+  width: min(41rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 1.125rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--separator);
+  border-radius: 1.125rem;
+  background-color: var(--canvas);
+  box-shadow: 0 12px 44px #0003;
+  color: var(--ink);
+  font-size: .84375rem;
+  font-variant-numeric: tabular-nums;
+}
+#price-manager::backdrop { background: #0003; }
+#local-stats #price-manager h2 { font-size: 1.0625rem; }
+#price-manager .rate-line, #price-manager .rate-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+#price-manager .rate-line strong { overflow-wrap: anywhere; }
+#local-stats #price-manager p, #price-manager .rate-line span {
+  font-size: .75rem;
+  color: var(--muted);
+}
+#local-stats #price-manager p { margin-top: .5rem; }
+#price-manager .rate-selectors, #price-manager .rate-grid { display: grid; gap: .75rem; }
+#price-manager .rate-selectors { grid-template-columns: 2fr 3fr; margin-top: .75rem; }
+#price-manager .rate-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#price-manager label {
+  display: grid;
+  min-width: 0;
+  gap: .375rem;
+  font-weight: 500;
+}
+#price-manager :is(select,input) { width: 100%; font-weight: 400; }
+#price-manager .rate-preview { padding: .75rem; margin-block: .75rem; }
+#price-manager table { width: 100%; border-collapse: collapse; margin-top: .5rem; }
+#price-manager tbody tr { border-top: 1px solid var(--separator); }
+#price-manager :is(th,td) { padding: .375rem 0; text-align: right; }
+#price-manager th { font-weight: 500; font-size: .75rem; color: var(--muted); }
+#price-manager th:first-child { text-align: left; }
+#price-manager fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+#price-manager legend { font-weight: 600; padding: 0; margin-block-end: .625rem; }
+#price-manager .rate-actions { margin-top: .75rem; justify-content: end; }
+#price-manager #price-reset { margin-inline-end: auto; }
+#price-manager :is(#price-save, #price-confirm, #price-persist):enabled {
+  color: white;
+  background: var(--action);
+  border-color: transparent;
+}
+#price-manager #price-storage {
+  padding-block-start: .75rem;
+  margin-block-start: .75rem;
+  border-top: 1px solid var(--separator);
+  justify-content: end;
+}
+@media (min-height: 27rem) {
+  #price-manager { scroll-padding-bottom: 6rem; }
+  #price-manager #price-storage {
+    position: sticky;
+    bottom: -1.125rem;
+    background: var(--canvas);
+    margin-block-end: -1.125rem;
+    padding-block-end: 1rem;
+  }
+}
+@media (max-height: 43rem) {
+  #price-manager .rate-preview { padding: .625rem .75rem; margin-block: .5rem; }
+  #price-manager :is(th,td) { padding-block: .25rem; }
+  #price-manager :is(.rate-selectors, .rate-actions, table) { margin-top: .5rem; }
+  #local-stats #price-manager p { margin-top: .375rem; }
+}
+#price-storage-note { flex: 1 1 12rem; }
+#price-manager #price-storage:is([data-status="invalid"], [data-status="unavailable"], [data-status="conflict"]) span {
+  color: var(--alert);
+}
+#local-stats #price-manager #price-error { color: var(--alert); }
+#price-manager input[aria-invalid="true"] { border-color: var(--alert); }
+#local-stats #price-manager p[role="status"] { color: var(--accent); }
+@media (max-width: 34rem) {
+  #price-manager .rate-selectors, #price-manager .rate-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #price-manager .rate-preview { overflow-x: auto; }
+  #price-manager table { min-width: 18rem; }
+  #price-storage-note { flex-basis: 100%; }
+}

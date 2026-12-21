@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 use crate::{
     ledger::{Candidate, Ledger},
+    monitor::{Completion, Scope, Tool},
     sync::{self, Outcome, Report, SelectedFile, Source},
 };
 
@@ -31,6 +32,7 @@ pub struct Summary {
 const WINDOW_MS: i64 = 300_000;
 const MAX_SAMPLES: usize = 5;
 
+#[derive(Clone)]
 struct Sample {
     key: String,
     completed_ms: i64,
@@ -38,18 +40,26 @@ struct Sample {
     rate: f64,
 }
 
-#[derive(Default)]
-struct Newest(Vec<Sample>);
+impl Sample {
+    fn newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .completed_ms
+            .cmp(&self.completed_ms)
+            .then_with(|| self.key.cmp(&other.key))
+    }
+}
+
+// Kimi is the only timed source. Keep the top five per original model, including unknown,
+// both while staging a file and after merging it with previously published samples.
+#[derive(Clone, Default)]
+struct Newest(BTreeMap<Option<String>, Vec<Sample>>);
 
 impl Newest {
-    fn push(&mut self, sample: Sample) {
-        self.0.push(sample);
-        self.0.sort_unstable_by(|a, b| {
-            b.completed_ms
-                .cmp(&a.completed_ms)
-                .then_with(|| a.key.cmp(&b.key))
-        });
-        self.0.truncate(MAX_SAMPLES);
+    fn push(&mut self, model: Option<String>, sample: Sample) {
+        let bucket = self.0.entry(model).or_default();
+        bucket.push(sample);
+        bucket.sort_unstable_by(Sample::newest_first);
+        bucket.truncate(MAX_SAMPLES);
     }
 }
 
@@ -66,25 +76,61 @@ pub(crate) struct Observation {
     terminals: Newest,
 }
 
+/// Callers supply only attested per-response generation time, excluding task duration and TTFT.
+pub(crate) fn generation_sample(
+    output: Option<u64>,
+    generation_ms: Option<u64>,
+) -> Option<(u64, u64)> {
+    output
+        .zip(generation_ms)
+        .filter(|&(tokens, ms)| tokens > 0 && ms >= 100)
+}
+
 impl Observation {
     pub(crate) fn inserted(&mut self, event: &Candidate, generation_ms: Option<u64>) {
-        let (Some((since, start)), Some(at), Some(output), Some(duration)) = (
+        let (Some((since, start)), Some(at), Some((output, duration))) = (
             self.interval,
             event.occurred_at_ms,
-            event.tokens.output,
-            generation_ms,
+            generation_sample(event.tokens.output, generation_ms),
         ) else {
             return;
         };
-        if output == 0 || duration < 100 || at <= since || at > start || at <= start - WINDOW_MS {
+        if at <= since || at > start || at <= start - WINDOW_MS {
             return;
         }
-        self.terminals.push(Sample {
-            key: event.key.clone(),
-            completed_ms: at,
-            observed_ms: start,
-            rate: output as f64 * 1000.0 / duration as f64,
-        });
+        self.terminals.push(
+            event
+                .raw_model
+                .clone()
+                .filter(|m| crate::monitor::displayable_model(m)),
+            Sample {
+                key: event.key.clone(),
+                completed_ms: at,
+                observed_ms: start,
+                rate: output as f64 * 1000.0 / duration as f64,
+            },
+        );
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RecentSamples(Newest);
+
+impl RecentSamples {
+    pub(crate) fn completion(
+        &self,
+        scope: &Scope,
+        start_ms: i64,
+        now_ms: i64,
+    ) -> Option<Completion> {
+        let summary = self.0.summary(start_ms, now_ms, Some(scope))?;
+        Some(Completion {
+            samples: summary.samples as u32,
+            median_tok_s: summary.median_tok_s,
+            completed_ms: summary.last_completed_ms,
+            observed_ms: summary.last_observed_ms,
+            estimated: false,
+        })
     }
 }
 
@@ -105,6 +151,10 @@ impl<'db> Recent<'db> {
         }
     }
 
+    pub fn snapshot(&self) -> RecentSamples {
+        RecentSamples(self.samples.clone())
+    }
+
     fn tick(&mut self, time: SystemTime) -> Option<i64> {
         let Ok(now) = sync::milliseconds(time) else {
             self.reset();
@@ -115,7 +165,10 @@ impl<'db> Recent<'db> {
             return None;
         }
         self.last_ms = Some(now);
-        self.samples.0.retain(|s| s.completed_ms > now - WINDOW_MS);
+        self.samples.0.retain(|_, bucket| {
+            bucket.retain(|s| s.completed_ms > now - WINDOW_MS);
+            !bucket.is_empty()
+        });
         Some(now)
     }
 
@@ -179,9 +232,13 @@ impl<'db> Recent<'db> {
                     && a.through == through - file.confirmed_bytes
             });
             if continuous.is_some() {
-                for mut sample in observation.terminals.0.drain(..) {
-                    sample.observed_ms = now;
-                    self.samples.push(sample);
+                for (model, bucket) in std::mem::take(&mut observation.terminals.0) {
+                    for mut sample in bucket {
+                        if sample.completed_ms > now - WINDOW_MS {
+                            sample.observed_ms = now;
+                            self.samples.push(model.clone(), sample);
+                        }
+                    }
                 }
             }
             // The complete lines before a fragment stand, but its eventual completion is catch-up.
@@ -201,12 +258,33 @@ impl<'db> Recent<'db> {
 
     /// Current five-minute window only. No known timing means no rate, not a zero rate.
     pub fn summary(&mut self, now: SystemTime, source: Option<Source>) -> Option<Summary> {
-        self.tick(now)?;
+        let now_ms = self.tick(now)?;
         if source.is_some_and(|s| s != Source::Kimi) {
             return None;
         }
-        let newest = self.samples.0.first()?;
-        let mut rates: Vec<_> = self.samples.0.iter().map(|s| s.rate).collect();
+        self.samples.summary(i64::MIN, now_ms, None)
+    }
+}
+
+impl Newest {
+    fn summary(&self, start_ms: i64, now_ms: i64, scope: Option<&Scope>) -> Option<Summary> {
+        let mut samples: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(model, _)| {
+                scope.is_none_or(|scope| scope.matches(Tool::Kimi, model.as_deref()))
+            })
+            .flat_map(|(_, bucket)| bucket)
+            .filter(|s| {
+                s.completed_ms >= start_ms
+                    && s.completed_ms > now_ms.saturating_sub(WINDOW_MS)
+                    && s.observed_ms <= now_ms
+            })
+            .collect();
+        samples.sort_unstable_by(|a, b| a.newest_first(b));
+        samples.truncate(MAX_SAMPLES);
+        let newest = samples.first()?;
+        let mut rates: Vec<_> = samples.iter().map(|s| s.rate).collect();
         rates.sort_by(f64::total_cmp);
         let n = rates.len();
         Some(Summary {

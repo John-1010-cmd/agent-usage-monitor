@@ -1,0 +1,425 @@
+/* Keep the document as the reading surface so scrolling freezes history.
+   Only the sidebar and wide tables scroll independently. */
+:root { --rail-width: clamp(12rem, 20vw, 14rem); }
+/* Keep the viewport steady as new live responses arrive above the table. */
+:root:has(#alpha-freeze[aria-pressed="false"]) { overflow-anchor: none; }
+
+.mac-window, #alpha-dashboard {
+  width: min(78rem, 100%);
+  min-width: 0;
+  padding: 1rem clamp(1rem, 2.2vw, 1.875rem) 2.5rem;
+  gap: 0.875rem;
+  font-size: 0.84375rem;
+}
+
+.mac-window > *, .mac-window fieldset, .mac-window nav { min-width: 0; }
+.mac-icon { flex: none; vertical-align: middle; pointer-events: none; }
+.mac-window .mac-tools:not([data-panel]) { display: contents; }
+.mac-tools[data-panel] { gap: 0.5rem; }
+#beta-connected > fieldset:not(:has([data-panel])) { display: contents; }
+
+@media (min-width: 54rem) {
+  #root:has(.mac-sidebar:not([hidden])) { padding-inline-start: var(--rail-width); }
+  .mac-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 3;
+    width: var(--rail-width);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-inline-end: 1px solid var(--separator);
+  }
+}
+
+.mac-sidebar:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 1.125rem;
+  padding: 1.125rem 0.625rem 0.875rem;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 52%), var(--rail);
+  font-size: 0.84375rem;
+  line-height: 1.4;
+}
+.mac-brand, .mac-sidebar footer {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0.5rem;
+}
+.mac-brand {
+  padding-inline-end: 0;
+  gap: 0.5rem;
+  font-weight: 700;
+  font-size: 1.0625rem;
+  line-height: 1.25;
+}
+/* The macOS artwork has a transparent inset of about 10% on each edge. */
+.mac-app-icon {
+  --icon-size: 2.875rem;
+  width: var(--icon-size);
+  height: var(--icon-size);
+  margin: calc(-.1 * var(--icon-size));
+  flex: none;
+}
+.mac-beta {
+  display: inline-block;
+  vertical-align: middle;
+  margin: -.125rem 0 0 .4rem;
+  padding: .0625rem .3125rem;
+  color: var(--muted);
+  background: var(--separator);
+  border-radius: .3125rem;
+  font-size: .65625rem;
+  font-weight: 550;
+}
+.mac-brand small, #alpha-dashboard .mac-brand small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  font-weight: 450;
+  margin-top: 0.125rem;
+}
+.mac-caption {
+  margin: 0 0.625rem 0.375rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.mac-sidebar nav { display: grid; gap: 0.125rem; }
+#mac-sidebar nav button {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.4375rem 0.625rem;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+  color: var(--ink);
+  font-size: inherit;
+  line-height: 1.35;
+  text-align: start;
+  box-shadow: none;
+}
+.mac-sidebar nav .mac-icon { order: -1; color: var(--accent); }
+#mac-sidebar nav button:enabled:hover { background: var(--separator); }
+#mac-sidebar nav button:is([aria-current="page"], [aria-expanded="true"]) {
+  background: var(--action);
+  color: white;
+  font-weight: 550;
+}
+.mac-sidebar button:is([aria-current], [aria-expanded="true"]) .mac-icon { color: inherit; }
+.mac-sidebar footer { margin-block-start: auto; color: var(--muted); font-size: 0.75rem; }
+.mac-sidebar footer svg { width: 0.875rem; }
+.mac-sources { border-top: 1px solid var(--separator); padding-top: 0.9375rem; }
+.alpha-progress details {
+  --state: var(--muted);
+  font-size: 0.75rem;
+  border-radius: 0.5rem;
+}
+.alpha-progress details[data-phase="following"] { --state: var(--green); }
+.alpha-progress details[data-phase="scanning"] { --state: var(--accent); }
+.alpha-progress details:is([data-phase="partial"], [data-phase="paused"]) { --state: var(--sample); }
+.alpha-progress details[data-phase="failed"] { --state: var(--alert); }
+.alpha-progress details:is([open], :hover) { background: var(--separator); }
+#alpha-dashboard .alpha-progress summary {
+  display: grid;
+  grid-template-columns: 0.5rem minmax(0, 1fr) 0.4rem;
+  gap: 0.125rem 0.55rem;
+  align-items: center;
+  padding: 0.375rem 0.625rem;
+  color: var(--ink);
+  list-style: none;
+}
+.alpha-progress summary::-webkit-details-marker { display: none; }
+.alpha-progress summary::before {
+  content: "";
+  border-radius: 50%;
+  background: var(--state);
+  width: 0.45rem;
+  height: 0.45rem;
+}
+.alpha-progress summary::after {
+  content: "";
+  grid-area: 1 / 3;
+  width: 0.32rem;
+  height: 0.32rem;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.alpha-progress details[open] summary::after { transform: rotate(135deg); }
+.alpha-progress b { font-weight: 550; }
+.alpha-progress summary span { grid-area: 2 / 2 / 3 / 4; color: var(--muted); font-size: 0.75rem; }
+.alpha-progress [data-phase="failed"] summary span { color: var(--alert); }
+.alpha-progress details p { padding: 0 0.5rem 0.375rem; }
+#alpha-paused { font-size: 0.75rem; }
+
+/* Controls use a consistent size, including the read-only and preview pages. */
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select, summary { cursor: pointer; }
+.control, .mac-window :where(button, select, input:not([type="checkbox"])), .beta-tools :is(button,select,input:not([type="checkbox"])) {
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 1.8125rem;
+  padding: 0.2625rem 0.64rem;
+  color: var(--ink);
+  background-color: var(--control);
+  border: 1px solid var(--separator);
+  border-radius: 0.4375rem;
+  box-shadow: var(--depth);
+  line-height: 1.35;
+}
+.mac-window :is(button, select):enabled:hover, .control:hover:not([aria-disabled="true"]) {
+  border-color: color-mix(in srgb, var(--ink) 32%, transparent);
+}
+button:enabled:active { filter: brightness(0.88); }
+.mac-window :disabled, .control[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.64;
+  box-shadow: none;
+}
+.mac-window :is(button,select,input):focus-visible, .control:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.mac-window button[aria-pressed="true"], .control[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-wash);
+  font-weight: 600;
+}
+#alpha-refresh, #alpha-apply:enabled, .beta-tools :is(#beta-history-preview, #beta-history-review, #beta-history-commit, #beta-confirm-action, #beta-history-again):enabled,
+#beta-import :is(#beta-preview,#beta-confirm,#beta-review,#beta-next):enabled {
+  color: white;
+  background: var(--action);
+  border-color: transparent;
+  font-weight: 550;
+}
+#alpha-refresh:hover, #beta-confirm-action:enabled:hover { filter: brightness(1.08); }
+.mac-toolbar button, #beta-close, button.mac-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+}
+.mac-toolbar .mac-icon, #beta-close .mac-icon { width: 0.925rem; height: 0.925rem; }
+.mac-window button.mac-toggle {
+  padding: 0.25rem;
+  color: var(--muted);
+  width: 1.9375rem;
+  height: 1.9375rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.mac-window button.mac-toggle:hover { background: var(--separator); color: var(--ink); }
+.mac-window .mac-toggle .mac-icon { width: 1.25rem; height: 1.25rem; }
+.mac-toolbar { gap: 0.5rem; }
+@media (min-width: 56rem) and (min-height: 32rem) {
+  .mac-toolbar:not(:has(details[open])) {
+    position: sticky;
+    z-index: 3;
+    top: 0;
+    margin-block-start: -1rem;
+    padding-block: 0.8125rem;
+    border-block-end: 1px solid var(--line);
+    background: var(--canvas);
+  }
+  .mac-toolbar:not(:has(details[open])) ~ .alpha-controls { top: 4.125rem; }
+}
+.mac-title { margin-inline-end: auto; }
+#alpha-dashboard .mac-title small { font-size: 0.71875rem; }
+.mac-poll { font-size: 0.75rem; color: var(--muted); }
+.mac-window select { padding-inline: 0.4375rem; }
+#alpha-dashboard #beta-prices summary { font-size: 0.75rem; }
+#beta-connected { gap: 0.5rem; }
+.collection-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.625rem 0.8125rem;
+  background: var(--quiet);
+  border: 1px solid var(--separator);
+  border-radius: 0.75rem;
+}
+#beta-control-status { font-size: 0.8125rem; font-weight: 550; }
+#alpha-dashboard .collection-strip small { font-size: 0.75rem; }
+.collection-strip .beta-actions { gap: 0.375rem; }
+.collection-strip .beta-actions button { font-size: 0.8125rem; }
+.mac-window .alpha-filters {
+  grid-template-columns: 1fr 1fr 1.4fr 1.6fr;
+  gap: 0.625rem;
+}
+.alpha-filters > label { font-size: 0.75rem; font-weight: 500; }
+.alpha-filters select { width: 100%; font-size: 0.8125rem; font-weight: 400; }
+#alpha-dashboard .alpha-controls:not(:empty) { box-shadow: 0 1px var(--line); }
+
+/* Statistics and tables */
+.alpha-card, .mac-window .panel { border-color: var(--separator); box-shadow: var(--depth); border-radius: 0.8125rem; }
+.alpha-metrics { gap: 0; }
+.alpha-metrics > div { padding-inline: 0.75rem; }
+.alpha-metrics > div:first-child { padding-inline-start: 0; }
+.alpha-metrics > div:last-child { padding-inline-end: 0; }
+.alpha-metrics > div + div { border-inline-start: 1px solid var(--line); }
+.alpha-metrics dt { display: flex; align-items: center; gap: 0.3125rem; }
+.alpha-metrics .mac-icon { color: var(--accent); width: 0.975rem; height: 0.975rem; }
+.alpha-metrics > div:nth-child(2) .mac-icon { color: var(--violet); }
+.alpha-metrics > div:nth-child(3) .mac-icon { color: var(--green); }
+.alpha-metrics > div:nth-child(4) .mac-icon { color: var(--fee); }
+.alpha-metrics > div:nth-child(5) .mac-icon { color: var(--read); }
+.alpha-metrics dt, .alpha-breakdown dt, .alpha-metrics dd + dd,
+#alpha-dashboard .alpha-card summary, #alpha-dashboard .alpha-card small { font-size: 0.75rem; }
+.alpha-metrics dd:first-of-type { margin-block-start: 0.25rem; }
+.alpha-card .mac-empty { color: var(--muted); background: var(--quiet); font-size: 0.8125rem; }
+.alpha-breakdown { column-gap: 0.75rem; }
+#alpha-dashboard .alpha-live h2 { display: flex; align-items: center; gap: 0.4rem; }
+.alpha-live h2 .mac-icon { color: var(--accent); }
+#alpha-live .alpha-line small:last-child { margin-inline-start: auto; }
+#alpha-live > p:only-of-type { color: var(--muted); margin-block-start: 0.25rem; }
+.alpha-live li { padding: 0.3125rem 0; border-top: 1px solid var(--line); }
+.alpha-live li strong { font-variant-numeric: tabular-nums; }
+#alpha-trend .alpha-line span { font-size: 0.75rem; }
+#alpha-trend .alpha-line { gap: 0.5rem 0.8rem; }
+#alpha-trend .alpha-chart { margin-top: 0.625rem; }
+.period-bars {
+  display: grid;
+  gap: 0.475rem;
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.8125rem;
+}
+.period-bars > div {
+  display: grid;
+  grid-template-columns: 4.25rem minmax(0, 1fr) minmax(3rem, max-content);
+  align-items: center;
+  gap: 0.625rem;
+}
+.period-bars span { color: var(--muted); }
+@supports (grid-template-columns: subgrid) {
+  .period-bars { grid-template-columns: 4.25rem minmax(0, 1fr) minmax(3rem, max-content); }
+  .period-bars > div { grid-column: 1 / -1; grid-template-columns: subgrid; }
+}
+.period-bars b { color: var(--ink); font-weight: 600; text-align: end; }
+.period-bars .key-cacheWrite { color: var(--fee); }
+.key-newInput { color: var(--green); }
+.key-output { color: var(--accent); }
+.key-cacheRead { color: var(--violet); }
+.alpha-chart svg { min-width: 36rem; font-size: 0.875rem; }
+.usage-table { font-variant-numeric: tabular-nums; min-width: 41rem; }
+.usage-table :is(th, td) { padding: 0.55rem 0.625rem; }
+.usage-table th { color: var(--muted); font-weight: 550; }
+.usage-table tbody tr:nth-child(even) { background-color: color-mix(in srgb, var(--quiet) 45%, transparent); }
+.usage-table tbody tr:focus-within { background: var(--accent-wash); }
+@media (hover: hover) {
+  .usage-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+  .mac-window summary:hover { color: var(--accent); }
+}
+.mac-window :is(summary, button, select, input) { scroll-margin-block: 5rem 1.25rem; }
+.mac-window :is(button,summary) { touch-action: manipulation; }
+.mac-window .mode-control { display: inline-flex; align-items: center; gap: .25rem; }
+.mode-control .mac-icon { order: -1; }
+.mac-window .alpha-metrics dd, .mac-window .alpha-breakdown dd { font-variant-numeric: tabular-nums; }
+.mac-window .alpha-metrics dd[data-unpriced="true"] { color: var(--muted); font-size: 1.125rem; }
+.mac-window .alpha-history > .alpha-line[role="group"] {
+  border-radius: .625rem;
+  padding: .1875rem;
+  background: var(--quiet);
+}
+.mac-window .alpha-history > .alpha-line[role="group"] small { padding: .25rem .5rem; margin-inline-start: auto; }
+@media (prefers-contrast: more) {
+  .mac-window button[aria-pressed="true"] { outline: 1px solid var(--ink); }
+  .mac-window button[aria-pressed="true"]:focus-visible { outline: 3px solid var(--focus); }
+}
+.alpha-history .usage-table :is(td,th):nth-child(n+4), #alpha-trend .usage-table :is(td,th):nth-child(n+2) {
+  text-align: end;
+}
+.control-group, .alpha-history > .alpha-line[role="group"] { gap: 0.1875rem; }
+.control-group {
+  border-radius: 0.625rem;
+  padding: 0.1875rem;
+  background: var(--quiet);
+}
+.control-group button, .alpha-history > .alpha-line button { box-shadow: none; border-color: transparent; background: transparent; }
+.control-group button[aria-pressed="true"], .alpha-history > .alpha-line button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #0002;
+}
+.mac-window > .intro {
+  display: flex;
+  align-items: start;
+  padding: 0;
+  background: none;
+  border: 0;
+  gap: 0.625rem;
+}
+.mac-window .intro .mac-toggle { margin-block-start: 0.125rem; }
+.mac-window .intro-text { display: flex; gap: 0.3125rem; flex-direction: column; }
+.mac-window .intro-text h1 { margin: 0; font-size: 1.5rem; order: -1; }
+.mac-window:has(.mac-sidebar:not([hidden])) .intro-text .eyebrow { display: none; }
+.mac-window .dashboard-tools, .page .dashboard-tools { font-size: 0.8125rem; gap: 0.625rem; }
+.mac-window .source-list { margin-block-start: 0.8rem; }
+.mac-window .source { min-height: 2.9rem; padding-block: 0.4rem; }
+.mac-window .source-mark { width: 1.75rem; height: 1.75rem; }
+.mac-window .source-status { border: 0; font-size: 0.75rem; }
+.mac-window .local-note { font-size: 0.8125rem; }
+
+@media (min-width: 45rem) {
+  .alpha-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .mac-window .alpha-live #alpha-live:has(> p) {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .alpha-live #alpha-live:has(> p) .alpha-line { flex: 1; }
+  #alpha-live:has(> p) > p { margin: 0; }
+}
+@media (max-width: 44.999rem), (min-width: 54rem) and (max-width: 55.999rem) {
+  .mac-window .alpha-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .alpha-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0.75rem; }
+  .alpha-metrics > div { padding: 0; }
+  .alpha-metrics > div + div { border: 0; }
+  .mac-title { flex: 1; }
+  .usage-table { min-width: 40rem; }
+}
+@media (max-width: 30rem) {
+  .mac-window .alpha-filters { grid-template-columns: minmax(0, 1fr); }
+  .mac-title { flex-basis: calc(100% - 3rem); }
+  .collection-strip .beta-actions { flex-wrap: wrap; }
+}
+@media (max-width: 53.999rem) {
+  .mac-sidebar:not([hidden]) {
+    gap: 0.625rem;
+    border: 1px solid var(--line);
+    border-radius: 0.875rem;
+    padding: 0.625rem;
+  }
+  .mac-sidebar :is(nav, .alpha-progress) { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+  #mac-sidebar nav button { width: fit-content; }
+  .mac-sidebar .mac-caption, .mac-sidebar footer { display: none; }
+  .mac-sidebar .mac-brand { font-size: 0.8125rem; }
+  .mac-sources { padding-top: 0.5rem; }
+}
+@media (max-width: 44.999rem) {
+  #alpha-refresh { order: -1; margin-inline-start: auto; }
+  .mac-toolbar :is(.mac-title,.mac-toggle) { order: -2; }
+  .mac-title { flex: 1 1 auto; }
+  .mac-toolbar #beta-prices { flex: 1 1 36%; }
+  .mac-toolbar #beta-prices[open] { flex-basis: 100%; }
+  .mac-window .alpha-filters { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 23rem) {
+  .mac-window .alpha-filters { grid-template-columns: minmax(0,1fr); }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: var(--ink); --line: currentColor; --separator: currentColor; }
+  .mac-sidebar button[aria-current], .mac-sidebar button[aria-expanded="true"] { outline: 1px solid var(--ink); }
+  .mac-window :disabled { opacity: 0.83; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .mac-sidebar:not([hidden]) { background: var(--rail); }
+}

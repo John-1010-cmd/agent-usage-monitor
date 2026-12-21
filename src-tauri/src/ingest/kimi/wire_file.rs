@@ -29,6 +29,7 @@ pub(crate) enum Selection {
 
 #[derive(Default)]
 pub(crate) struct Window<'a> {
+    pub permit: Option<crate::sync::Permit<'a>>,
     pub expected_cursor: Option<u64>,
     pub horizon: Option<u64>,
     pub discovered_stream: Option<&'a str>,
@@ -39,30 +40,100 @@ pub(crate) struct Window<'a> {
 
 #[derive(Default)]
 pub(crate) struct Stage {
+    mode: StageMode,
     seal: Option<FileSeal>,
+    physical_file: Option<(u64, u64)>,
     lines: usize,
     rolling: Option<sha2::Sha256>,
     pub batches: Vec<crate::ledger::PreparedBatch>,
+}
+
+#[derive(Default)]
+enum StageMode {
+    #[default]
+    Small,
+    Scan,
+    Import {
+        bytes: u64,
+        lines: usize,
+        members: usize,
+    },
 }
 
 struct FileSeal {
     root: std::path::PathBuf,
     relative: std::path::PathBuf,
     selection: Selection,
-    discovered: bool,
     prefix: Checkpoint,
 }
 
 impl Stage {
     pub(crate) fn scan() -> Self {
         Self {
+            mode: StageMode::Scan,
             rolling: Some(sha2::Sha256::default()),
             ..Self::default()
         }
     }
 
+    // Like a scan this uses a rolling hash between batches, but keeps
+    // prepared facts for a second pass under the ledger's writer lock.
+    pub(crate) fn import(bytes: u64, lines: usize, members: usize) -> Self {
+        Self {
+            mode: StageMode::Import {
+                bytes,
+                lines,
+                members,
+            },
+            ..Self::scan()
+        }
+    }
+
+    pub(crate) fn remaining_members(&self) -> Option<usize> {
+        match self.mode {
+            StageMode::Import { members, .. } => Some(members),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reserve_members(&mut self, count: usize) -> Result<(), crate::ledger::Error> {
+        if let StageMode::Import { members, .. } = &mut self.mode {
+            *members = members
+                .checked_sub(count)
+                .ok_or(crate::ledger::Error::PreviewLimit)?;
+        }
+        Ok(())
+    }
+
+    fn limits(&self) -> (u64, usize) {
+        match self.mode {
+            StageMode::Small => (MAX_BATCH_BYTES as u64, 4 * MAX_LINES),
+            StageMode::Scan => (u64::MAX, usize::MAX),
+            StageMode::Import { bytes, lines, .. } => (bytes, lines),
+        }
+    }
+
     pub(crate) fn is_scan(&self) -> bool {
-        self.rolling.is_some()
+        matches!(self.mode, StageMode::Scan)
+    }
+
+    pub(crate) fn physical_file(&self) -> Option<(u64, u64)> {
+        self.physical_file
+    }
+
+    // Final pathname sweep after the last (potentially long) prefix hash.
+    // A still-open descriptor can continue to refer to an unlinked file.
+    pub(crate) fn recheck_path(&self) -> Result<bool, SyncError> {
+        #[cfg(unix)]
+        {
+            let seal = self
+                .seal
+                .as_ref()
+                .ok_or_else(|| SyncError::Input(io::ErrorKind::InvalidInput.into()))?;
+            unix::recheck_path(seal).map_err(SyncError::Input)
+        }
+        #[cfg(not(unix))]
+        Err(SyncError::Input(io::ErrorKind::Unsupported.into()))
     }
 
     pub(crate) fn has_appends(&self) -> Result<bool, SyncError> {
@@ -123,7 +194,7 @@ pub(crate) fn read_batch(
         read_selected(root, relative, previous, selection, window).map_err(SyncError::Input)?;
     if let Some(stage) = &mut window.stage {
         stage.lines += batch.lines.len();
-        if !stage.is_scan() && stage.lines > 4 * MAX_LINES {
+        if stage.lines > stage.limits().1 {
             return Err(SyncError::Input(io::ErrorKind::FileTooLarge.into()));
         }
         let prefix = match &batch.tail_stamp {
@@ -137,7 +208,6 @@ pub(crate) fn read_batch(
             root: root.into(),
             relative: relative.into(),
             selection,
-            discovered: window.discovered_stream.is_some(),
             prefix,
         });
     }
@@ -166,16 +236,13 @@ pub(crate) mod unix {
     use std::{
         ffi::{CString, OsStr},
         fmt::Write as _,
-        fs::{File, Metadata, OpenOptions},
+        fs::{File, Metadata},
         io::{self, BufRead, BufReader, Read},
         os::{
             fd::{AsRawFd, FromRawFd},
-            unix::{
-                ffi::OsStrExt,
-                fs::{MetadataExt, OpenOptionsExt},
-            },
+            unix::{ffi::OsStrExt, fs::MetadataExt},
         },
-        path::{Component, Path, PathBuf},
+        path::{Component, Path},
         time::UNIX_EPOCH,
     };
 
@@ -236,11 +303,10 @@ pub(crate) mod unix {
         Ok(file)
     }
 
-    fn open_file(
+    pub(crate) fn open_file(
         root: &Path,
         relative: &Path,
         selection: Selection,
-        discovered: bool,
     ) -> io::Result<File> {
         let invalid_path = || {
             io::Error::new(
@@ -259,7 +325,8 @@ pub(crate) mod unix {
             Selection::Wire => name == OsStr::new(WIRE_NAME),
             Selection::Jsonl => name.as_bytes().ends_with(b".jsonl"),
         };
-        if !valid_name
+        if root.as_os_str().is_empty()
+            || !valid_name
             || !relative.as_os_str().as_bytes().ends_with(name.as_bytes())
             || parts
                 .clone()
@@ -267,34 +334,18 @@ pub(crate) mod unix {
         {
             return Err(invalid_path());
         }
-        // Do not let a trailing slash or '/.' bypass O_NOFOLLOW on the root itself.
-        let mut directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(DIRECTORY)
-            .open(root.components().collect::<PathBuf>())?;
-        for part in parts {
-            if let Component::Normal(name) = part {
-                directory = open_at(&directory, name, DIRECTORY)?;
+        // O_NOFOLLOW only protects the final component of each open. Walk the
+        // selected root too, including when reopening a previously sealed plan.
+        let mut directory = File::open(if root.is_absolute() { "/" } else { "." })?;
+        for part in root.components().chain(parts) {
+            match part {
+                Component::Normal(name) => directory = open_at(&directory, name, DIRECTORY)?,
+                Component::RootDir | Component::CurDir => (),
+                _ => return Err(invalid_path()),
             }
         }
-        if discovered {
-            return open_discovered(&directory, name);
-        }
-        let file = open_at(
-            &directory,
-            name,
-            libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-        )?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                match selection {
-                    Selection::Wire => "wire input is not a regular file",
-                    Selection::Jsonl => "JSONL input is not a regular file",
-                },
-            ));
-        }
-        Ok(file)
+        // Explicit selection and confirmation require the same checks as discovery.
+        open_discovered(&directory, name)
     }
 
     fn changed() -> io::Error {
@@ -326,8 +377,19 @@ pub(crate) mod unix {
         encoded
     }
 
+    pub(super) fn recheck_path(seal: &super::FileSeal) -> io::Result<bool> {
+        let file = open_file(&seal.root, &seal.relative, seal.selection)?;
+        let metadata = file.metadata()?;
+        if metadata.len() < seal.prefix.offset
+            || !seal.prefix.stamp.starts_with(&generation(&metadata))
+        {
+            return Err(changed());
+        }
+        Ok(metadata.len() > seal.prefix.offset)
+    }
+
     pub(super) fn verify(seal: &super::FileSeal) -> io::Result<bool> {
-        let file = open_file(&seal.root, &seal.relative, seal.selection, seal.discovered)?;
+        let file = open_file(&seal.root, &seal.relative, seal.selection)?;
         let size = seal.prefix.offset;
         if file.metadata()?.len() < size {
             return Err(changed());
@@ -357,13 +419,15 @@ pub(crate) mod unix {
         window: &mut super::Window<'_>,
     ) -> io::Result<WireBatch> {
         use std::io::{Seek, SeekFrom};
-        let mut file = open_file(
-            root,
-            relative,
-            selection,
-            window.discovered_stream.is_some(),
-        )?;
+        let mut file = open_file(root, relative, selection)?;
         let metadata = file.metadata()?;
+        if let Some(stage) = window.stage.as_mut() {
+            // Bind to the opened descriptor, not a path alias or caller-supplied stream.
+            let id = (metadata.dev(), metadata.ino());
+            if *stage.physical_file.get_or_insert(id) != id {
+                return Err(changed());
+            }
+        }
         if window
             .discovered_stream
             .is_some_and(|key| key != generation_key(&metadata))
@@ -376,7 +440,7 @@ pub(crate) mod unix {
                 .get_or_insert_with(|| generation_key(&metadata));
         }
         let size = window.horizon.unwrap_or(metadata.len());
-        if window.stage.as_ref().is_some_and(|s| !s.is_scan()) && size > MAX_BATCH_BYTES as u64 {
+        if window.stage.as_ref().is_some_and(|s| size > s.limits().0) {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         if size > metadata.len() {
@@ -434,9 +498,11 @@ pub(crate) mod unix {
                     tail_stamp = Some(stamp(&metadata, &line_hash));
                     break 'batch;
                 }
-                let newline = chunk.iter().position(|&byte| byte == b'\n');
-                let body = newline.unwrap_or(chunk.len());
-                let used = body + usize::from(newline.is_some());
+                // Search only this borrowed slice; the reader advances after hashing.
+                let mut rest = chunk;
+                let used = rest.skip_until(b'\n')?;
+                let newline = chunk[..used].ends_with(b"\n");
+                let body = used - usize::from(newline);
                 if let Some(bytes) = &mut line {
                     let needed = bytes.len() + body;
                     if needed > MAX_LINE_BUFFER {
@@ -452,7 +518,7 @@ pub(crate) mod unix {
                 line_hash.update(&chunk[..used]);
                 input.consume(used);
                 scanned += used as u64;
-                if newline.is_some() {
+                if newline {
                     if let Some(bytes) = &mut line
                         && bytes.last() == Some(&b'\r')
                     {
@@ -474,8 +540,8 @@ pub(crate) mod unix {
         if file.metadata()?.len() < size {
             return Err(changed());
         }
-        if let Some(stage) = window.stage.as_mut().filter(|s| s.is_scan()) {
-            stage.rolling = Some(hash.clone());
+        if let Some(rolling) = window.stage.as_mut().and_then(|s| s.rolling.as_mut()) {
+            *rolling = hash.clone();
         }
         Ok(WireBatch {
             horizon: size,

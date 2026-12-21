@@ -14,7 +14,7 @@ DEBUG = ROOT / "src-tauri/target/debug"
 BINARY = DEBUG / "agent-usage-monitor"
 SEED = DEBUG / "examples/seed_dashboard_smoke"
 LEDGER = Path("Library/Application Support/io.github.john1010cmd.agentusagemonitor/usage.sqlite3")
-PHASES = ("preview-open", "preview-check", "start", "local-kimi", "sample-kimi-entry",
+PHASES = ("preview-open", "review-open", "review-check", "preview-check", "start", "local-kimi", "sample-kimi-entry",
           "local-codex", "sample-codex-entry", "sample-all", "sample-kimi",
           "sample-codex", "sample-all-again", "return")
 QUIT_BY_PID = """ObjC.import('AppKit');
@@ -122,13 +122,15 @@ def main():
             run_scenario(work, scenario)
         except (OSError, subprocess.SubprocessError):
             raise SmokeFailure(f"{scenario}：无法完成隔离准备、应用运行或系统退出。") from None
-    print("PASS：五个隔离主窗口均可见；无账本时显示“未运行采集”和三种来源“未观测”；"
+    print("PASS 五个隔离主窗口均可见。无账本时显示“未运行采集”和五种来源“未观测”。"
           "stored-codex 为 43 Token，三来源均无成功记录；rollout 仅 Codex 显示预置的成功时间，"
           "本机全部与 Codex 均显示两条 synthetic-codex，"
           "每条 46 Token、输出 12，合计 92，估价 0/2（未估价）；增量导入的账本核对每条已知总输入 34；"
           "Kimi 嵌套步骤仅一笔，已知 66 Token（36/12/未知/18），未估价，只有 Kimi 有成功时间；"
           "Codex 三种计量只记两笔，各 50 Token（含缓存读 16、输出 10），合计 100，未估价；"
           "合成导入预览每场均显示 Kimi 已知 27 和 Codex 73，各一笔，各合并一条；待核对分别 1/3 项、未覆盖各 1 项；"
+          "Antigravity App 已知 22，合并一条重复记录。IDE 仅知 9，另有一条待核对。"
+          "格式核对每场均显示 Kimi 新增 160、Codex 90 补正到 200，两端计时覆盖均为 0/1；"
           "样例汇总及行模型随来源切换正确，返回本机仍正确；"
           "账本及边车未变化，五次按 PID 请求原生退出且退出码均为 0。")
 

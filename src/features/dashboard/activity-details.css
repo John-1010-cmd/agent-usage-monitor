@@ -1,0 +1,38 @@
+#overview-hourly .hourly-readout {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: .75rem;
+  gap: .5rem 1rem;
+  font-size: .8125rem;
+}
+#overview-hourly .hourly-readout strong { color: var(--accent); font-weight: 600; }
+#overview-hourly .overview-key { margin-top: 0; }
+#overview-hourly .overview-bars [data-active="true"] .overview-stack {
+  background-color: var(--accent-wash);
+  border-bottom-color: var(--accent);
+}
+#overview-hourly .overview-bars time { white-space: nowrap; }
+#overview-hourly [data-active="true"] time { color: var(--accent); font-weight: 600; }
+#overview-errors > summary { font-size: .90625rem; font-weight: 600; }
+#overview-errors > summary::marker { color: var(--muted); }
+#overview-errors > summary span {
+  margin-inline-start: .75rem;
+  font-size: .75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+#overview-errors .incident-types {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .75rem;
+  margin: 1rem 0 .5rem;
+}
+#overview-errors dt { font-size: .75rem; color: var(--muted); }
+#overview-errors dd { margin: .125rem 0 0; font-size: 1.125rem; font-weight: 600; }
+#overview-errors :is(th, td):not(:last-child) { text-align: start; }
+#local-stats #overview-errors > p { margin-top: .625rem; }
+@media (max-width: 40rem) {
+  #overview-errors .incident-types { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

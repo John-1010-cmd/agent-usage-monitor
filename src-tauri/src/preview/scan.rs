@@ -17,7 +17,7 @@ pub struct ScanProgress {
 }
 
 impl ScanProgress {
-    fn from_batch(report: &FileReport) -> Self {
+    pub(super) fn from_batch(report: &FileReport) -> Self {
         let through = report.through.expect("completed batch has an offset");
         Self {
             start: through - report.confirmed_bytes,
@@ -33,16 +33,20 @@ impl ScanProgress {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanTotals {
     pub records: u64,
+    #[serde(serialize_with = "super::decimal")]
     pub known_tokens: Option<u128>,
     pub incomplete: u64,
     pub with_model: u64,
+    /// Count a frozen zero charge as estimated. A rate alone is insufficient.
+    pub estimated: u64,
 }
 
 impl ScanTotals {
-    fn include(&mut self, row: &crate::ledger::Row) -> Result<(), crate::ledger::Error> {
+    pub(super) fn include(&mut self, row: &crate::ledger::Row) -> Result<(), crate::ledger::Error> {
         let (total, complete) = row
             .tokens
             .known_total()
@@ -51,6 +55,7 @@ impl ScanTotals {
         *self.known_tokens.get_or_insert(0) += u128::from(total);
         self.incomplete += u64::from(!complete);
         self.with_model += u64::from(row.raw_model.is_some());
+        self.estimated += u64::from(row.charge.is_some());
         Ok(())
     }
 }
@@ -203,6 +208,8 @@ pub struct MultiScanReport {
     pub kimi: ScannedSource,
     pub codex: ScannedSource,
     pub claude: ScannedSource,
+    pub antigravity_app: ScannedSource,
+    pub antigravity_ide: ScannedSource,
 }
 
 impl MultiScanReport {
@@ -211,6 +218,8 @@ impl MultiScanReport {
             Source::Kimi => &mut self.kimi,
             Source::Codex => &mut self.codex,
             Source::Claude => &mut self.claude,
+            Source::AntigravityApp => &mut self.antigravity_app,
+            Source::AntigravityIde => &mut self.antigravity_ide,
         }
     }
 }
@@ -245,6 +254,7 @@ pub fn scan_files(
     copy.limit_scan_storage().map_err(failed)?;
     let mut result = MultiScanReport::default();
     let mut seals = Vec::new();
+    let mut physical_files = std::collections::BTreeSet::new();
     let duplicates = crate::sync::duplicate_streams(&selections);
     for (index, selection) in selections.into_iter().enumerate() {
         let source = selection.source();
@@ -274,6 +284,12 @@ pub fn scan_files(
             }
             Err(error) => return Err(error),
         };
+        // The scan and the strict confirmation plan must agree about aliases.
+        // Both streams have already entered the disposable projection. Discard
+        // it as a whole rather than publishing totals from either binding.
+        if !physical_files.insert(stage.physical_file().ok_or(Failure::InvalidSelection)?) {
+            return Err(Failure::DuplicateStream);
+        }
         let progress = ScanProgress::from_batch(&report);
         // Read from the original ledger, not the projection containing this round's gaps.
         // The same final epoch check protects these counts and the net changes.
@@ -281,6 +297,7 @@ pub fn scan_files(
             (_, 0) => 0,
             (Source::Kimi, _) => ledger.kimi_prior_isolations(stream).map_err(failed)?,
             (Source::Codex, _) => ledger.codex_gap_count(stream).map_err(failed)? as u64,
+            (Source::AntigravityApp | Source::AntigravityIde, _) => 0,
             (Source::Claude, _) => unreachable!("unsupported preview source"),
         };
         seals.push((source, files.len(), stage));
@@ -293,7 +310,7 @@ pub fn scan_files(
             effects: report.effects,
         });
     }
-    for source in [Source::Kimi, Source::Codex] {
+    for source in Source::ALL {
         let summary = result.source_mut(source);
         if summary.files.iter().all(|file| file.progress.is_none()) {
             continue;

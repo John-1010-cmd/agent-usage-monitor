@@ -1,6 +1,7 @@
 import type { DashboardPage, DashboardReply, DashboardRequest, Dataset, Source } from "../../lib/dashboard-types";
 import { readDashboard, readSamplePreview, readSyncStatus } from "../../lib/usage-ipc";
 import type { DashboardError } from "../../lib/usage-ipc";
+import { isAntigravity } from "./monitor-format";
 
 export type SyncView = Awaited<ReturnType<typeof readSyncStatus>> | { status: "loading" };
 
@@ -80,7 +81,8 @@ export function createDashboard() {
     },
     selectMode(mode: Dataset) {
       if (mode !== state.request.mode) {
-        return load({ ...state.request, mode, page: 1, snapshot: null });
+        const source = mode === "sample" && isAntigravity(state.request.source) ? "all" : state.request.source;
+        return load({ ...state.request, source, mode, page: 1, snapshot: null });
       }
     },
     selectSource(source: Source) {

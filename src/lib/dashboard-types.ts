@@ -1,9 +1,12 @@
+export const antigravitySources = ['antigravity_app', 'antigravity_ide'] as const;
+type AntigravitySource = typeof antigravitySources[number];
 export type Dataset = 'local' | 'sample';
-export type SyncTimes = Record<'kimi' | 'codex' | 'claude', string | null>;
+export type SyncTimes = Record<'kimi' | 'codex' | 'claude', string | null>
+  & Partial<Record<AntigravitySource, string | null>>;
 export type SyncStatusReply =
   | { status: 'notInitialized' }
   | { status: 'ready'; lastSuccessMs: SyncTimes };
-export type Source = 'all' | 'kimi' | 'codex';
+export type Source = 'all' | 'kimi' | 'codex' | AntigravitySource;
 
 export const pendingReasons = ['unpairedModel', 'unpairedCount', 'missingEvidence', 'counterRollback', 'coverageGap', 'conflict'] as const;
 export const gapReasons = ['invalidRecord', 'tooLarge', 'partialTail', 'windowLimit'] as const;
@@ -19,7 +22,37 @@ export interface PreviewSummary {
   uncovered: Partial<Record<GapReason, number>>;
 }
 
-export type SamplePreview = Record<'kimi' | 'codex', PreviewSummary>;
+export interface ChangeTotals {
+  records: number;
+  knownTokens: string | null;
+  incomplete: number;
+  withModel: number;
+  estimated: number;
+}
+
+export interface FormatReview {
+  version: string;
+  release: 'unverified';
+  summary: PreviewSummary;
+  coverage: {
+    snapshots: number;
+    acceptedMeters: number;
+    distinctKeys: number;
+    foldedWithin: number;
+    repeatedAcross: number;
+    unchanged: number;
+  };
+  withModel: number;
+  timed: number;
+  added: ChangeTotals;
+  correctedBefore: ChangeTotals;
+  correctedAfter: ChangeTotals;
+  removed: ChangeTotals;
+}
+
+export type SamplePreview = Record<'kimi' | 'codex', PreviewSummary> & Partial<Record<AntigravitySource, PreviewSummary>> & {
+  review?: Record<'kimi' | 'codex', FormatReview>;
+};
 
 export interface Snapshot {
   mode: Dataset;

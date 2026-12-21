@@ -1,0 +1,5 @@
+{
+  "productName": "Agent Usage Monitor Candidate",
+  "identifier": "io.github.john1010cmd.agentusagemonitor.candidate",
+  "bundle": { "active": false }
+}

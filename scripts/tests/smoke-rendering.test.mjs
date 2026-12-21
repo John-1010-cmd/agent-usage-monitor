@@ -25,6 +25,7 @@ function element(parentElement, textContent = '') {
     rects: [{ left: 16, right: 96, top: 32, bottom: 60, width: 80, height: 28 }],
     childNodes: [],
     get textContent() { return this.childNodes.map(node => node.textContent).join(''); },
+    getClientRects() { return this.rects; },
     getBoundingClientRect() { return this.rects[0] ?? { width: 0, height: 0 }; },
   };
   if (textContent) el.childNodes.push({ parentElement: el, data: textContent, textContent });
@@ -46,8 +47,58 @@ function getComputedStyle(el) {
   };
 }
 
-function render({ names = ['Kimi Code', 'Codex', 'Claude Code'], statuses = names.map(() => ['未观测']),
-                  dataset = { mode: 'local', source: 'all', status: 'notInitialized' },
+const baseSources = ['Kimi Code', 'Codex', 'Claude Code'];
+const allSources = [...baseSources, 'Antigravity App', 'Antigravity IDE'];
+
+test('Antigravity 合成采集的总额和逐笔金额都必须显示未估价', () => {
+  const alpha = readFileSync(new URL('../../src-tauri/src/alpha_smoke.js', import.meta.url), 'utf8');
+  const app = ['Antigravity App', 22];
+  const ide = ['Antigravity IDE', 9];
+  for (const [phase, source, records, output, known, incomplete] of [
+    ['ag-ready', '', [app, ide], 16, 31, 1],
+    ['ag-app-check', 'antigravity_app', [app], 7, 22, 0],
+    ['ag-ide-check', 'antigravity_ide', [ide], 9, 9, 1],
+    ['ag-append', 'antigravity_ide', [ide, ['Antigravity IDE', 5]], 14, 14, 2],
+  ]) {
+    const main = element(null);
+    const body = element(main);
+    body.rows = records.map(([label, tokens]) => {
+      const row = element(body);
+      const cells = ['', label, 'gemini-example', String(tokens), '未估价'].map(text => element(row, text));
+      return Object.assign(row, { cells }, select({ '.row-model': [cells[2]], b: [element(cells[3], String(tokens))] }));
+    });
+    const ids = {
+      'alpha-dashboard': main, 'alpha-source': { value: source }, 'alpha-rows': body,
+      'alpha-records': element(main, String(records.length)), 'alpha-output': element(main, String(output)),
+      'alpha-known': element(main, String(known)), 'alpha-incomplete': element(main, `${incomplete} 条缺项`),
+      'alpha-cost': element(main, '未估价'), 'beta-scope': element(main, '暂不提供实时测速'),
+    };
+    const progress = {};
+    for (const client of ['antigravity_app', 'antigravity_ide']) {
+      const selector = `[data-tool="${client}"]`;
+      progress[selector] = [{ dataset: { phase: 'following' } }];
+      progress[selector + ' summary'] = [element(main, '增量跟进')];
+    }
+    const document = {
+      ...select(progress), body, documentElement: { scrollWidth: 960 },
+      getElementById: id => ids[id] ?? null,
+    };
+    const verify = () => runInNewContext(`${alpha}(phase)`,
+      { phase, document, getComputedStyle, window: { innerWidth: 960 } }, { timeout: 1000 });
+    assert.equal(verify(), true, phase);
+    for (const cost of [ids['alpha-cost'], ...body.rows.map(row => row.cells[4])]) {
+      cost.childNodes[0].textContent = '$0';
+      assert.equal(verify(), false, phase);
+      cost.childNodes[0].textContent = '未估价';
+      cost.style.visibility = 'hidden';
+      assert.equal(verify(), false, phase);
+      delete cost.style.visibility;
+    }
+  }
+});
+
+function render({ dataset = { mode: 'local', source: 'all', status: 'notInitialized' },
+                  names = dataset.status === 'notInitialized' ? allSources : baseSources, statuses = names.map(() => ['未观测']),
                   dashboard, clicks = [], scenario = 'empty', phase = 'start', syncClock,
                   viewport = { width: 960, height: 640 }, change = () => {} } = {}) {
   const main = Object.assign(element(null), { dataset });
@@ -104,7 +155,8 @@ function render({ names = ['Kimi Code', 'Codex', 'Claude Code'], statuses = name
   });
   const controls = Object.fromEntries(Object.entries({ 'open-sample': '查看样例', 'back-local': '返回本机',
     'open-preview': '合成导入预览', 'close-preview': '返回本机账本',
-    'source-all': '全部', 'source-kimi': 'Kimi Code', 'source-codex': 'Codex' }).map(([id, text]) =>
+    'source-all': '全部', 'source-kimi': 'Kimi Code', 'source-codex': 'Codex',
+    'source-antigravity_app': 'Antigravity App', 'source-antigravity_ide': 'Antigravity IDE' }).map(([id, text]) =>
     [id, Object.assign(element(main, text), { click: () => clicks.push(id) })]));
   const ids = { ...summary, ...controls, 'usage-rows': dashboard && body,
     'refresh-status': dataset.mode === 'local' && dashboard ? element(main, '刷新状态') : null };
@@ -116,7 +168,7 @@ function render({ names = ['Kimi Code', 'Codex', 'Claude Code'], statuses = name
       'main h1, main h2, main p': [title, element(main, dashboard?.notice ?? '')],
     }),
     getElementById(id) { return ids[id] ?? null; },
-    documentElement: { clientWidth: viewport.width, clientHeight: viewport.height },
+    documentElement: { clientWidth: viewport.width, clientHeight: viewport.height, scrollWidth: viewport.width },
     createTreeWalker(el) {
       const nodes = textNodes(el);
       return { nextNode: () => nodes.next().value ?? null };
@@ -167,16 +219,43 @@ function samplePhase(source, phase, dashboard, extra = {}) {
   return render({ dataset: { mode: 'sample', source, status: 'ready' }, phase, dashboard, ...extra });
 }
 
-test('只在两张预览卡和具体异常原因可见且数据准确时退出预览', () => {
+test('格式核对探针在两端用量、计时降级及补正前后都可见时才通过', () => {
+  const summary = {
+    'review-kimi': 'Kimi Code Desktop 1.7.1 macOS 参照版本 · 待验证 可核对用量1笔已知160Token1笔有缺项 · 1份输入 · 2条有效计量 · 1个独立响应键 文件内同键合并1条 · 跨文件复现0次 · 账本未变0笔 模型覆盖1/1计时覆盖0/1 流式时长仅为候选，未采信。估价覆盖 新增 0/1 与合成基线相比新增1笔 · 已知160Token · 模型1/1 · 1笔有缺项补正前0笔补正后0笔撤销0笔 待核对1项模型提示未配对1 未覆盖缺口0项',
+    'review-codex': 'Codex Desktop 26.1215.22330 macOS 参照版本 · 待验证 可核对用量1笔已知200Token1份输入 · 2条有效计量 · 1个独立响应键 文件内同键合并1条 · 跨文件复现0次 · 账本未变0笔 模型覆盖1/1计时覆盖0/1任务耗时和首字等待均不作为生成时长。估价覆盖 补正前 0/1 · 补正后 0/1 与合成基线相比新增0笔补正前1笔 · 已知90Token · 模型0/1 · 1笔有缺项补正后1笔 · 已知200Token · 模型1/1撤销0笔 待核对1项本次计数未与响应配对1 未覆盖缺口0项',
+  };
+  const verify = change => render({ phase: 'review-check', dataset: { mode: 'preview' },
+    dashboard: { heading: '导入预览', notice: '合成数据 · 只读演练', summary }, change });
+  assert.equal(verify(), true);
+  assert.equal(verify(({summary}) => { summary['review-kimi'].style.display = 'none'; }), false);
+  for (const text of ['1份输入', '2条有效计量', '1个独立响应键', '同键合并1条', '跨文件复现0次', '账本未变0笔', '计时覆盖0/1', '补正前1笔', '已知200Token', '待验证']) {
+    assert.equal(verify(({summary}) => {
+      const node = summary['review-codex'].childNodes[0];
+      node.textContent = node.textContent.replace(text, 'err');
+    }), false);
+  }
+});
+
+test('只在四张预览卡和具体异常原因可见且数据准确时退出预览', () => {
   const clicks = [];
   const summary = {
     'preview-kimi': 'Kimi Code 可计入1 笔已知 27 Token 1 笔有缺项 已合并 1 条重复计量 待核对1 项模型提示未配对1 未覆盖1 项格式或计量异常1',
     'preview-codex': 'Codex 可计入1 笔已知 73 Token 已合并 1 条重复计量 待核对3 项本次计数未与响应配对1 缺少独立归属或覆盖依据1 累计计数回退1 未覆盖1 项格式或计量异常1',
+    'antigravity-preview': 'Google Antigravity · 合成预览 真实版本待验证。',
+    'preview-antigravity_app': 'Antigravity App 可计入1 笔已知 22 Token 已合并 1 条重复计量 待核对0 项 未覆盖0 项',
+    'preview-antigravity_ide': 'Antigravity IDE 可计入1 笔已知 9 Token 1 笔有缺项 · 已合并 0 条重复计量 待核对1 项缺少独立归属或覆盖依据1 未覆盖0 项',
   };
   const preview = change => render({ clicks, phase: 'preview-check', dataset: { mode: 'preview' },
     dashboard: { heading: '导入预览', notice: '合成数据 · 只读演练', summary }, change });
   assert.equal(preview(({ summary }) => { summary['preview-kimi'].style.visibility = 'hidden'; }), false);
   assert.equal(preview(({ summary }) => { summary['preview-codex'].childNodes[0].textContent = 'Codex 73'; }), false);
+  for (const [id, label] of [['antigravity-preview', '真实版本待验证'], ['preview-antigravity_app', '22 Token'],
+    ['preview-antigravity_ide', '有缺项'], ['preview-antigravity_ide', '缺少独立归属或覆盖依据']]) {
+    assert.equal(preview(({ summary }) => {
+      const node = summary[id].childNodes[0];
+      node.textContent = node.textContent.replace(label, '错误');
+    }), false);
+  }
   assert.deepEqual(clicks, []);
   assert.equal(preview(), true);
   assert.deepEqual(clicks, ['close-preview']);
@@ -267,8 +346,10 @@ test('requires each rollout row to visibly report Codex, 46 tokens, 12 output an
   assert.deepEqual(clicks, []);
 });
 
-test('accepts the M0 page with all three named sources', () => {
+test('requires both Antigravity clients alongside the three original source labels and filters', () => {
   assert.equal(render(), true);
+  assert.equal(render({ names: baseSources }), false);
+  assert.equal(render({ change({ controls }) { controls['source-antigravity_app'].style.display = 'none'; } }), false);
 });
 
 test('does not mistake loading or an IPC failure for an absent ledger', () => {
@@ -278,18 +359,18 @@ test('does not mistake loading or an IPC failure for an absent ledger', () => {
   }
 });
 
-test('rejects a renamed source despite three unobserved badges', () => {
-  assert.equal(render({ names: ['Kimi Code', 'Codex', 'Unknown Code'] }), false,
+test('rejects a renamed source despite five unobserved badges', () => {
+  assert.equal(render({ names: [...baseSources, 'Antigravity App', 'Unknown Code'] }), false,
     'a renamed source must not be reported ready');
 });
 
-test('rejects duplicate source identities despite three unobserved badges', () => {
-  assert.equal(render({ names: ['Kimi Code', 'Codex', 'Codex'] }), false,
-    'each of the three expected sources must appear exactly once');
+test('rejects duplicate source identities despite five unobserved badges', () => {
+  assert.equal(render({ names: [...baseSources, 'Antigravity IDE', 'Antigravity IDE'] }), false,
+    'each of the expected sources must appear exactly once');
 });
 
 test('rejects a source whose unobserved badge has moved to another row', () => {
-  assert.equal(render({ statuses: [['未观测', '未观测'], [], ['未观测']] }), false,
+  assert.equal(render({ statuses: [['未观测', '未观测'], [], ['未观测'], ['未观测'], ['未观测']] }), false,
     'each named source must have its own unobserved badge');
 });
 

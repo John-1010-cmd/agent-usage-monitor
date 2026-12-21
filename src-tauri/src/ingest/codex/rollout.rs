@@ -156,8 +156,41 @@ pub fn replay_file(
 pub(crate) fn sync_batch(
     ledger: &Ledger,
     input: Input<'_>,
+    window: wire_file::Window<'_>,
+    binding: impl FnMut(u64) -> Option<Binding>,
+) -> Result<wire_file::Receipt, SyncError> {
+    read_and_commit(ledger, input, window, binding, |_, _| Ok(None), false)
+}
+
+impl Input<'_> {
+    pub(crate) fn sync_alpha(
+        self,
+        ledger: &Ledger,
+        window: wire_file::Window<'_>,
+        proof: impl FnMut(&str, Option<&str>) -> Result<Option<Binding>, SyncError>,
+    ) -> Result<wire_file::Receipt, SyncError> {
+        read_and_commit(ledger, self, window, |_| None, proof, false)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn sync_reviewed(
+        self,
+        ledger: &Ledger,
+        window: wire_file::Window<'_>,
+        auxiliary_only: bool,
+        proof: impl FnMut(&str, Option<&str>) -> Result<Option<Binding>, SyncError>,
+    ) -> Result<wire_file::Receipt, SyncError> {
+        read_and_commit(ledger, self, window, |_| None, proof, auxiliary_only)
+    }
+}
+
+fn read_and_commit(
+    ledger: &Ledger,
+    input: Input<'_>,
     mut window: wire_file::Window<'_>,
     mut binding: impl FnMut(u64) -> Option<Binding>,
+    mut proof: impl FnMut(&str, Option<&str>) -> Result<Option<Binding>, SyncError>,
+    auxiliary_only: bool,
 ) -> Result<wire_file::Receipt, SyncError> {
     if !valid_identifier(input.stream) {
         return Err(invalid("invalid_codex_stream"));
@@ -192,15 +225,20 @@ pub(crate) fn sync_batch(
                         .map_err(|_| "invalid_record")
                 });
             match decoded {
-                Ok((text, record)) => decode(
-                    text,
-                    record,
-                    &mut thread,
-                    segment.as_deref(),
-                    || binding(line.offset),
-                    &mut facts,
-                )
-                .map_err(|err| err.at_line(line.offset))?,
+                Ok((text, record)) => {
+                    let attested =
+                        proof(text, thread.as_deref()).map_err(|err| err.at_line(line.offset))?;
+                    decode(
+                        text,
+                        record,
+                        &mut thread,
+                        segment.as_deref(),
+                        || attested.or_else(|| binding(line.offset)),
+                        &mut facts,
+                        auxiliary_only,
+                    )
+                    .map_err(|err| err.at_line(line.offset))?;
+                }
                 Err(reason) => {
                     use std::fmt::Write;
                     let mut digest = String::with_capacity(64);
@@ -312,23 +350,89 @@ pub(crate) fn preview_line(
     let Ok(Object(record)) = serde_json::from_str::<Object<Envelope>>(text) else {
         return PreviewLine::Invalid;
     };
+    preview_record(text, record, thread, segment, binding)
+}
+
+impl PreviewLine {
+    pub(crate) fn review(
+        text: &str,
+        thread: &mut Option<String>,
+        independent: &[PayloadEvidence],
+    ) -> Self {
+        let Ok(Object(record)) = serde_json::from_str::<Object<Envelope>>(text) else {
+            // An unreadable envelope could have replaced the session header.
+            *thread = None;
+            return Self::Invalid;
+        };
+        let payload = record.payload.as_ref().map(|p| &p.0);
+        if thread.is_none() && record.kind != "session_meta" {
+            let count = record.kind == "event_msg"
+                && payload.and_then(|p| p.kind.as_deref()) == Some("token_count");
+            if count
+                || record.kind == "response.completed"
+                || payload.is_some_and(|p| p.usage.is_some() || p.token_usage.is_some())
+            {
+                return Self::Unbound { count };
+            }
+        }
+        let proof = payload.and_then(|p| p.independent_binding(thread.as_deref()?, independent));
+        preview_record(text, record, thread, None, || proof)
+    }
+}
+
+impl Payload {
+    fn independent_binding(
+        &self,
+        thread: &str,
+        independent: &[PayloadEvidence],
+    ) -> Option<Binding> {
+        let field = match (&self.usage, &self.token_usage) {
+            (Some(_), None) => PayloadField::Usage,
+            (None, Some(_)) => PayloadField::TokenUsage,
+            _ => return None,
+        };
+        let turn = self.turn_id.as_deref()?;
+        let response = self.response_id.as_deref()?;
+        if !valid_identifier(turn) || !valid_identifier(response) {
+            return None;
+        }
+        let mut matches = independent.iter().filter(|proof| {
+            proof.thread == thread
+                && proof.turn.as_deref() == Some(turn)
+                && proof.response == response
+                && proof.field == field
+        });
+        let proof = matches.next()?;
+        if matches.any(|other| {
+            other.input_is_total != proof.input_is_total
+                || other.timestamp_is_completion != proof.timestamp_is_completion
+        }) {
+            return None;
+        }
+        Some(Binding::Payload(PayloadEvidence {
+            field,
+            thread: thread.into(),
+            turn: Some(turn.into()),
+            response: response.into(),
+            input_is_total: proof.input_is_total,
+            timestamp_is_completion: proof.timestamp_is_completion,
+        }))
+    }
+}
+
+fn preview_record(
+    text: &str,
+    record: Envelope,
+    thread: &mut Option<String>,
+    segment: Option<&str>,
+    binding: impl FnOnce() -> Option<Binding>,
+) -> PreviewLine {
     let payload = record.payload.as_ref().map(|p| &p.0);
     let count = record.kind == "event_msg"
         && payload.and_then(|p| p.kind.as_deref()) == Some("token_count");
     let header = record.kind == "session_meta";
     let info = payload.and_then(|p| p.info.as_ref());
     let has_last = info.is_some_and(|i| i.0.last_token_usage.is_some());
-    if record.usage.is_some()
-        || record.token_usage.is_some()
-        || (!count && (has_last || info.is_some_and(|i| i.0.total_token_usage.is_some())))
-        || payload.is_some_and(|p| p.usage.is_some() && p.token_usage.is_some())
-        || (record.response.is_some() && record.kind != "response.completed")
-    {
-        if header {
-            *thread = None;
-        }
-        return PreviewLine::Invalid;
-    }
     let mut facts = Vec::new();
     let mut missing = false;
     let mut unbound_last = false;
@@ -345,6 +449,7 @@ pub(crate) fn preview_line(
             proof
         },
         &mut facts,
+        false,
     );
     if header && decoded.is_err() {
         *thread = None;
@@ -366,9 +471,24 @@ fn decode(
     segment: Option<&str>,
     binding: impl FnOnce() -> Option<Binding>,
     facts: &mut Vec<(String, Fact)>,
+    auxiliary_only: bool,
 ) -> Result<(), SyncError> {
     let payload = record.payload.map(|p| p.0).unwrap_or_default();
     let count = record.kind == "event_msg" && payload.kind.as_deref() == Some("token_count");
+    // A binding proves one meter, never that a second or misplaced meter
+    // can be discarded. Apply this before binding in both review and replay.
+    if record.usage.is_some()
+        || record.token_usage.is_some()
+        || (payload.usage.is_some() && payload.token_usage.is_some())
+        || (record.response.is_some() && record.kind != "response.completed")
+        || (!count
+            && payload
+                .info
+                .as_ref()
+                .is_some_and(|i| i.0.last_token_usage.is_some() || i.0.total_token_usage.is_some()))
+    {
+        return Err(invalid("ambiguous_codex_meter"));
+    }
     let response_payload = payload.usage.is_some() || payload.token_usage.is_some();
     if record.kind == "session_meta" || count || response_payload {
         let expected = if record.kind == "session_meta" {
@@ -503,6 +623,12 @@ fn decode(
             Some(_) => return Err(invalid("invalid_codex_boundary")),
         }
     } else if count {
+        // Only the separately reviewed native response-only profile can
+        // classify token_count as auxiliary. Envelope and session checks
+        // above still apply and no interval or baseline is fabricated.
+        if auxiliary_only {
+            return Ok(());
+        }
         let Some(Binding::Count { last, total }) = binding() else {
             return Err(invalid("unproven_codex_count"));
         };

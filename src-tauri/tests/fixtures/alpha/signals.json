@@ -1,0 +1,24 @@
+{
+  "epochMs":1735689600000,
+  "first":[
+    {"alpha":{"session":"A","agent":"one","response":"a"},"type":"alpha.count","timestamp":"2025-01-01T00:00:01Z","model":"alpha","count":0},
+    {"alpha":{"session":"A","agent":"two","response":"b"},"type":"alpha.count","timestamp":"2025-01-01T00:00:01Z","model":"alpha","count":0},
+    {"alpha":{"session":"B","agent":"main","response":"c"},"type":"alpha.count","timestamp":"2025-01-01T00:00:01Z","model":"alpha","count":0}
+  ],
+  "second":[
+    {"alpha":{"session":"A","agent":"one","response":"a"},"type":"alpha.count","timestamp":"2025-01-01T00:00:03Z","model":"alpha","count":120},
+    {"alpha":{"session":"A","agent":"two","response":"b"},"type":"alpha.count","timestamp":"2025-01-01T00:00:03Z","model":"alpha","count":80},
+    {"alpha":{"session":"B","agent":"main","response":"c"},"type":"alpha.count","timestamp":"2025-01-01T00:00:03Z","model":"alpha","count":90}
+  ],
+  "header":{"alpha":{"session":"B","agent":"main","response":"header"},"type":"session_meta","payload":{"id":"B"}},
+  "end":[
+    {"alpha":{"session":"A","agent":"one","response":"a"},"type":"step.end","timestamp":"2025-01-01T00:00:04Z","payload":{"model":"alpha","usage":{"output_tokens":120}}},
+    {"alpha":{"session":"A","agent":"two","response":"b"},"type":"step.end","timestamp":"2025-01-01T00:00:04Z","payload":{"model":"alpha","usage":{"output_tokens":80}}},
+    {"alpha":{"session":"B","agent":"main","response":"c"},"type":"response.completed","timestamp":"2025-01-01T00:00:04Z","response":{"id":"c","status":"completed","model":"alpha","usage":{"output_tokens":90}}}
+  ],
+  "speed":[
+    {"alpha":{"session":"A","agent":"one","response":"d"},"type":"step.end","timestamp":"2025-01-01T00:00:05Z","payload":{"model":"alpha","llmStreamDurationMs":1000,"usage":{"output_tokens":10}}},
+    {"alpha":{"session":"A","agent":"two","response":"e"},"type":"step.end","timestamp":"2025-01-01T00:00:06Z","payload":{"model":"alpha","llmStreamDurationMs":3000,"usage":{"output_tokens":90}}},
+    {"alpha":{"session":"A","agent":"one","response":"f"},"type":"step.end","timestamp":"2025-01-01T00:00:08Z","payload":{"model":"alpha","llmStreamDurationMs":1000,"usage":{"output_tokens":60}}}
+  ]
+}

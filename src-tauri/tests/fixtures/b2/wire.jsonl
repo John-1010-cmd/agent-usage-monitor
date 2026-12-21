@@ -1,0 +1,4 @@
+{"type":"context.append_loop_event","agentId":"worker","time":1735689600000,"event":{"type":"step.begin","turnId":"turn"}}
+{"type":"usage.record","agentId":"worker","model":"hint-only","time":1735689601995,"usage":{"inputOther":20,"inputCacheRead":80,"inputCacheCreation":0,"output":60}}
+{"type":"context.append_loop_event","agentId":"worker","time":1735689602000,"event":{"type":"step.end","turnId":"turn","messageId":"msg","uuid":"step-a","model":"synthetic-k","llmStreamDurationMs":2000,"usage":{"inputOther":20,"inputCacheRead":80,"inputCacheCreation":0,"output":60}}}
+{"type":"context.append_loop_event","agentId":"worker","time":1735689602000,"event":{"type":"step.end","turnId":"turn","messageId":"msg","uuid":"step-a","model":"synthetic-k","llmStreamDurationMs":2000,"usage":{"inputOther":20,"inputCacheRead":80,"inputCacheCreation":0,"output":60}}}

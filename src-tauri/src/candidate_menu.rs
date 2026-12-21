@@ -1,0 +1,482 @@
+//! Process-local macOS status item. Only anonymous, committed aggregates
+//! reach the menu. A refresh always restores the foreground window.
+use crate::{dashboard_ipc, window_lifecycle};
+use serde::Deserialize;
+use std::{cell::RefCell, ffi::CString, os::raw::c_char};
+use tauri::{AppHandle, Manager};
+
+unsafe extern "C" {
+    fn aum_status_install(selected: extern "C" fn(i32)) -> bool;
+    fn aum_status_update(
+        busy: bool,
+        summary: *const c_char,
+        detail: *const c_char,
+        amount: *const c_char,
+        exact: *const c_char,
+    );
+    fn aum_status_remove();
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Option<AppHandle>> = const { RefCell::new(None) };
+}
+
+// Ready and Exit are main-thread callbacks. AppKit sends menu actions on
+// the same thread. Keep a handle only while the menu is installed.
+pub fn install(app: &AppHandle) {
+    if app.config().identifier != dashboard_ipc::CANDIDATE_IDENTIFIER {
+        return;
+    }
+    // SAFETY: the function pointer has static lifetime and exactly matches AUMSelect.
+    if unsafe { aum_status_install(selected) } {
+        ACTIVE.with(|slot| slot.replace(Some(app.clone())));
+    } else {
+        eprintln!("菜单栏不可用，仍可在主窗口查看统计。");
+    }
+}
+
+pub fn remove() {
+    if ACTIVE.with(|slot| slot.take()).is_some() {
+        // SAFETY: the callback is disconnected before AppKit releases the item.
+        unsafe { aum_status_remove() };
+    }
+}
+
+// Navigation never starts a read or discards a price editor.
+const OVERVIEW: &str = r#"(() => {
+    const main = document.getElementById('local-stats');
+    if (!main) return;
+    main.querySelector('#stats-preferences[open]')?.close();
+    if (!main.querySelector('dialog[open]')) main.querySelector('#stats-home:enabled')?.click();
+})()"#;
+const SETTINGS: &str = r#"(() => {
+    const main = document.getElementById('local-stats');
+    if (main && !main.querySelector('dialog[open]')) main.querySelector('#stats-settings:enabled')?.click();
+})()"#;
+
+// Only the explicit refresh action can start a scan. Verify the actual
+// overview at dispatch time: single-source pages share stats-read.
+const REFRESH: &str = r#"(() => {
+    const until = performance.now() + 1500;
+    requestAnimationFrame(() => {
+        const main = document.querySelector('#local-stats');
+        if (!main || performance.now() > until) return;
+        main.querySelector('#stats-preferences[open]')?.close();
+        const home = main.querySelector('#stats-home:enabled');
+        if (!home || main.querySelector('dialog[open]')) return;
+        home.click();
+        requestAnimationFrame(() => {
+            if (performance.now() > until || !main.isConnected || document.hidden
+                || main.querySelector('dialog[open], #stats-cancel')
+                || home.getAttribute('aria-current') !== 'page'
+                || main.querySelector('#stats-client')?.value !== 'overview'
+                || !main.querySelector('#stats-overview')) return;
+            main.querySelector('#stats-read:enabled')?.click();
+        });
+    });
+})()"#;
+
+extern "C" fn selected(action: i32) {
+    // No Rust panic may unwind across an AppKit target/action callback.
+    let _ = std::panic::catch_unwind(|| {
+        let Some(app) = ACTIVE.with(|slot| slot.borrow().clone()) else {
+            return;
+        };
+        match action {
+            1 => window_lifecycle::restore(&app),
+            2 | 3 | 6 => {
+                window_lifecycle::restore(&app);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval(match action {
+                        2 => OVERVIEW,
+                        3 => SETTINGS,
+                        _ => REFRESH,
+                    });
+                }
+            }
+            4 => {
+                // Invalidate both the JS batch and the active native read.
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval("document.getElementById('stats-cancel')?.click()");
+                }
+                dashboard_ipc::cancel_foreground(&app);
+            }
+            5 => {
+                dashboard_ipc::cancel_foreground(&app);
+                app.exit(0);
+            }
+            _ => (),
+        }
+    });
+}
+
+fn grouped(value: u128) -> String {
+    let digits = value.to_string();
+    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i != 0 && (digits.len() - i).is_multiple_of(3) {
+            result.push(',');
+        }
+        result.push(digit);
+    }
+    result
+}
+
+// Match TokenAmount.tsx. Divide before rounding to avoid overflowing u128,
+// including when the last rounded 万 value carries over to 1 亿.
+fn compact(value: u128) -> String {
+    const WAN: u128 = 10_000;
+    const YI: u128 = 100_000_000;
+    if value < WAN {
+        return grouped(value);
+    }
+    let (unit, suffix) = if value >= YI - WAN / 200 {
+        (YI, '亿')
+    } else {
+        (WAN, '万')
+    };
+    let step = unit / 100;
+    let rounded = value / step + u128::from(value % step >= step / 2);
+    let whole = grouped(rounded / 100);
+    match rounded % 100 {
+        0 => format!("{whole}{suffix}"),
+        n if n.is_multiple_of(10) => format!("{whole}.{}{suffix}", n / 10),
+        n => format!("{whole}.{n:02}{suffix}"),
+    }
+}
+
+struct MenuTitle {
+    summary: String,
+    amount: String,
+    exact: String,
+}
+
+fn title(busy: bool, sources: u8, output: Option<&str>) -> Option<MenuTitle> {
+    if sources > 3 {
+        return None;
+    }
+    let prefix = if busy { "正在读取…  " } else { "" };
+    if let Some(value) = output {
+        if sources == 0 || value.len() > 39 {
+            return None;
+        }
+        let n = value.parse::<u128>().ok()?;
+        if n.to_string() != value {
+            return None;
+        }
+        let amount = compact(n);
+        return Some(MenuTitle {
+            summary: format!("{prefix}{sources} 个来源 · 今日用量 {amount} Token"),
+            amount,
+            exact: format!("今日用量 {} Token", grouped(n)),
+        });
+    }
+    let status = if sources == 0 {
+        "尚无今日用量统计"
+    } else {
+        "已隐藏今日用量"
+    };
+    Some(MenuTitle {
+        summary: format!("{prefix}{status}"),
+        amount: String::new(),
+        exact: String::new(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextTiming {
+    speed: String,
+    timed: u64,
+    records: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MenuDetail {
+    cost: Option<String>,
+    speed: Option<String>,
+    priced: u64,
+    timed: u64,
+    records: u64,
+    minute: u16,
+    content: Option<TextTiming>,
+}
+
+impl MenuDetail {
+    pub(crate) fn valid(&self, sources: u8) -> bool {
+        let valid_number = |value: &Option<String>, covered: u64| match value {
+            None => covered == 0,
+            Some(s) => {
+                covered > 0
+                    && covered <= self.records
+                    && s.len() <= 39
+                    && s.parse::<u128>().is_ok_and(|n| n.to_string() == *s)
+            }
+        };
+        self.minute < 1440
+            && (1..=3).contains(&sources)
+            && self.records >= u64::from(sources)
+            && self.records <= 3 * u64::from(u32::MAX)
+            && valid_number(&self.cost, self.priced)
+            && valid_number(&self.speed, self.timed)
+            && self.content.as_ref().is_none_or(|t| {
+                t.records <= self.records
+                    && t.timed <= t.records
+                    && t.timed > 0
+                    && t.speed.len() <= 39
+                    && t.speed
+                        .parse::<u128>()
+                        .is_ok_and(|n| n.to_string() == t.speed)
+            })
+    }
+
+    fn text(&self) -> String {
+        // Keep enough precision to round the aggregate once. Splitting the
+        // quotient and remainder also works for values near u128::MAX.
+        let cost = match self.cost.as_deref().and_then(|s| s.parse::<u128>().ok()) {
+            None => "—".to_owned(),
+            Some(1..=4_999_999_999) => "<$0.01".to_owned(),
+            Some(value) => {
+                const CENT: u128 = 10_000_000_000;
+                let cents = value / CENT + u128::from(value % CENT >= CENT / 2);
+                format!("${}.{:02}", cents / 100, cents % 100)
+            }
+        };
+        let speed = match self.speed.as_deref().and_then(|s| s.parse::<u128>().ok()) {
+            None => "—".to_owned(),
+            Some(0) => "<0.1 tok/s".to_owned(),
+            Some(value) => format!("{}.{} tok/s", value / 10, value % 10),
+        };
+        let coverage = |count| {
+            if count < self.records {
+                format!("（{count}/{}）", self.records)
+            } else {
+                String::new()
+            }
+        };
+        let mut speeds = if self.content.is_some() && self.timed == 0 {
+            String::new()
+        } else {
+            format!(" · 平均生成 {speed}{}", coverage(self.timed))
+        };
+        if let Some(ref text) = self.content
+            && let Ok(n) = text.speed.parse::<u128>()
+        {
+            let value = if n == 0 {
+                "<0.1".to_owned()
+            } else {
+                format!("{}.{}", n / 10, n % 10)
+            };
+            speeds.push_str(&format!(
+                " · Codex 正文 {value} tok/s（{}/{}）",
+                text.timed, text.records
+            ));
+        }
+        format!(
+            "参考费用 {cost}{}{speeds} · {:02}:{:02} UTC+8",
+            coverage(self.priced),
+            self.minute / 60,
+            self.minute % 60
+        )
+    }
+}
+
+pub fn summary(
+    app: &AppHandle,
+    busy: bool,
+    sources: u8,
+    output: Option<&str>,
+    detail: Option<&MenuDetail>,
+) -> bool {
+    let Some(label) = title(busy, sources, output) else {
+        return false;
+    };
+    let (Ok(text), Ok(amount), Ok(exact)) = (
+        CString::new(label.summary),
+        CString::new(label.amount),
+        CString::new(label.exact),
+    ) else {
+        return false;
+    };
+    let line = detail
+        .filter(|d| output.is_some() && d.valid(sources))
+        .and_then(|d| CString::new(d.text()).ok());
+    app.run_on_main_thread(move || {
+        // SAFETY: AppKit copies this validated title synchronously. No pointers
+        // into the IPC input survive this call, even if the menu has gone away.
+        unsafe {
+            aum_status_update(
+                busy,
+                text.as_ptr(),
+                line.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                amount.as_ptr(),
+                exact.as_ptr(),
+            )
+        };
+    })
+    .is_ok()
+}
+
+#[cfg(debug_assertions)]
+pub fn verify_synthetic_summary(view: &tauri::Webview, phase: &str) -> bool {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    if phase == "stats-menu-close" {
+        // Ask the real CloseRequested handler to hide the window. Calling
+        // hide directly here would miss a regression that destroys the view.
+        return view.window().close().is_ok()
+            && crate::wait_for_window_state(view, "document.hidden", false);
+    }
+    if phase == "stats-menu-restore" {
+        // No test-driver presentation fallback while verifying this action.
+        if view.run_on_main_thread(|| selected(1)).is_err() {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if view.window().is_visible().unwrap_or(false)
+                && view.window().is_focused().unwrap_or(false)
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        return false;
+    }
+    if phase == "stats-menu-refresh" {
+        // Use the AppKit item's real action. The next phase verifies that
+        // the cleared single-source view was repopulated as an overview.
+        return view.run_on_main_thread(|| selected(6)).is_ok();
+    }
+    let (sources, amount) = match phase {
+        "stats-menu-visible" => (3, Some("20320")),
+        "stats-menu-hidden" => (3, None),
+        "stats-menu-cleared" => (0, None),
+        _ => return false,
+    };
+    let Some(title) = title(false, sources, amount) else {
+        return false;
+    };
+    let has_detail = amount.is_some();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        let (tx, rx) = mpsc::channel();
+        let Ok(text) = CString::new(title.summary.as_str()) else {
+            return false;
+        };
+        if view
+            .run_on_main_thread(move || {
+                unsafe extern "C" {
+                    fn aum_status_matches(expected: *const c_char, has_detail: bool) -> bool;
+                }
+                // SAFETY: the string is copied synchronously on the AppKit thread.
+                let _ = tx.send(unsafe { aum_status_matches(text.as_ptr(), has_detail) });
+            })
+            .is_err()
+        {
+            return false;
+        }
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(true) => return true,
+            Ok(false) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_shows_partial_coverage_rounding_unknown_and_privacy_safe_time() {
+        let mut d = MenuDetail {
+            cost: Some("4999999999".into()),
+            speed: Some("981".into()),
+            priced: 4,
+            timed: 1,
+            records: 5,
+            minute: 603,
+            content: None,
+        };
+        assert!(d.valid(3));
+        assert!(!d.valid(4));
+        assert_eq!(
+            d.text(),
+            "参考费用 <$0.01（4/5） · 平均生成 98.1 tok/s（1/5） · 10:03 UTC+8"
+        );
+        d.cost = Some("5000000000".into());
+        d.speed = Some("0".into());
+        assert!(d.text().contains("$0.01（4/5） · 平均生成 <0.1 tok/s"));
+        d.cost = Some("0".into());
+        d.priced = 5;
+        d.speed = None;
+        d.timed = 0;
+        assert_eq!(d.text(), "参考费用 $0.00 · 平均生成 —（0/5） · 10:03 UTC+8");
+        d.cost = Some(u128::MAX.to_string());
+        assert!(
+            d.text()
+                .starts_with("参考费用 $340282366920938463463374607.43")
+        );
+    }
+
+    #[test]
+    fn menu_matches_dashboard_rounding_at_each_unit_boundary() {
+        for (value, expected) in [
+            (0, "0"),
+            (9_999, "9,999"),
+            (10_000, "1万"),
+            (10_049, "1万"),
+            (10_050, "1.01万"),
+            (302_000, "30.2万"),
+            (583_293, "58.33万"),
+            (4_948_091, "494.81万"),
+            (99_999_949, "9,999.99万"),
+            (99_999_950, "1亿"),
+            (100_000_000, "1亿"),
+            (100_500_000, "1.01亿"),
+            (185_907_338, "1.86亿"),
+            (191_438_722, "1.91亿"),
+            (9_007_199_254_740_993, "90,071,992.55亿"),
+            (u128::MAX, "3,402,823,669,209,384,634,633,746,074,317.68亿"),
+        ] {
+            assert_eq!(compact(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn summary_separates_hidden_missing_zero_and_large_exact_totals() {
+        for (sources, status) in [(0, "尚无今日用量统计"), (2, "已隐藏今日用量")] {
+            let hidden = title(false, sources, None).unwrap();
+            assert_eq!(hidden.summary, status);
+            assert!(hidden.amount.is_empty() && hidden.exact.is_empty());
+        }
+        let zero = title(false, 3, Some("0")).unwrap();
+        assert_eq!(zero.summary, "3 个来源 · 今日用量 0 Token");
+        assert_eq!(zero.amount, "0");
+        assert_eq!(zero.exact, "今日用量 0 Token");
+        let large = title(true, 3, Some("9007199254740993")).unwrap();
+        assert!(large.summary.starts_with("正在读取"));
+        assert!(large.summary.contains("90,071,992.55亿 Token"));
+        assert_eq!(large.amount, "90,071,992.55亿");
+        assert_eq!(large.exact, "今日用量 9,007,199,254,740,993 Token");
+        for bad in [
+            "",
+            "-1",
+            "+1",
+            "01",
+            "1.5",
+            "1\n",
+            "local-path",
+            "340282366920938463463374607431768211456",
+        ] {
+            assert!(title(false, 1, Some(bad)).is_none());
+        }
+        assert!(title(false, 0, Some("1")).is_none());
+        assert!(title(false, 4, None).is_none());
+    }
+}

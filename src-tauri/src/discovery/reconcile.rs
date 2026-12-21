@@ -63,15 +63,6 @@ pub struct Reconciliation {
     pub needs_review: bool,
 }
 
-impl Area {
-    fn source(self) -> Source {
-        match self {
-            Self::Kimi => Source::Kimi,
-            Self::Sessions | Self::Archive => Source::Codex,
-        }
-    }
-}
-
 impl DirectoryPreview<'_> {
     /// Compare complete enumerations of the same selected home. Pass None after restart.
     /// The previous list explains movement only. It never supplies a cursor or evidence.
@@ -87,6 +78,12 @@ impl DirectoryPreview<'_> {
                 && match source {
                     Source::Kimi => old.kimi_home == self.discovery.kimi_home,
                     Source::Codex => old.codex_home == self.discovery.codex_home,
+                    Source::AntigravityApp => {
+                        old.antigravity_app_home == self.discovery.antigravity_app_home
+                    }
+                    Source::AntigravityIde => {
+                        old.antigravity_ide_home == self.discovery.antigravity_ide_home
+                    }
                     Source::Claude => false,
                 }
         });

@@ -16,14 +16,21 @@ use crate::{
 #[path = "../tests/crash_recovery/mod.rs"]
 mod crash_recovery;
 
+mod antigravity_store;
+pub mod backfill;
 mod catalog_store;
 mod claude_store;
 mod codex_store;
 mod dashboard_read;
 mod effects;
+pub mod history;
 pub use effects::Effects;
 mod kimi_store;
+#[cfg(unix)]
+pub mod maintenance;
 mod preview;
+#[cfg(unix)]
+pub mod rebuild;
 pub(crate) use preview::{FileProjection, PreparedBatch, PreviewEpoch};
 mod readonly;
 mod sync_status;
@@ -118,6 +125,7 @@ pub enum Error {
     DuplicateSourceRevision,
     PreviewConflict,
     PreviewLimit,
+    GrantExpired,
     KimiCheckpointConflict,
     InvalidKimiBatch,
     ClaudeCheckpointConflict,
@@ -167,6 +175,7 @@ impl fmt::Display for Error {
             }
             Self::PreviewConflict => f.write_str("ledger changed since preview"),
             Self::PreviewLimit => f.write_str("ledger exceeds preview limit"),
+            Self::GrantExpired => f.write_str("follow grant expired or was cancelled"),
             Self::KimiCheckpointConflict => f.write_str("Kimi file checkpoint changed"),
             Self::InvalidKimiBatch => f.write_str("invalid Kimi byte batch"),
             Self::CodexConflict(reason) => write!(f, "Codex replay conflict: {reason}"),
@@ -201,9 +210,34 @@ impl Ledger {
         Ok(Self { db })
     }
 
+    #[cfg(unix)]
+    pub(crate) fn from_checked_store(db: Connection) -> Self {
+        Self { db }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_isolated(path: &Path) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        catalog_store::prepare_schema(&mut db)?;
+        Ok(Self { db })
+    }
+
     /// Atomically commits a batch only at its expected cursor, without rewinding.
     /// State-dependent submissions must carry the source revision they were prepared from.
     pub fn commit(&self, batch: Batch<'_>) -> Result<()> {
+        // Only the dedicated v6 writers may update the success watermark or
+        // the reserved transcript checkpoint paired with a physical cursor.
+        let reserved_checkpoint = matches!(batch.source, "antigravity_app" | "antigravity_ide")
+            && batch.states.iter().any(|change| {
+                matches!(change, IngestChange::SetBaseline { key, .. } if key.starts_with("@ag-v1:"))
+            });
+        if batch.source == "@sync-success-ms" || reserved_checkpoint {
+            return Err(Error::PreviewConflict);
+        }
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let actual = read_cursor(&tx, batch.source, batch.stream)?;
         if batch.from != actual {
@@ -311,6 +345,16 @@ impl Ledger {
         Ok(query
             .query_map(params![start_ms, end_ms], read_event)?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Also detect appends that leave frozen historical snapshots valid.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub(crate) fn history_stamp(&self) -> Result<(u64, u64)> {
+        Ok(self.db.query_row(
+            "SELECT historical_revision, (SELECT COALESCE(MAX(first_ingest_seq),0) FROM usage_events)
+             FROM ledger_meta WHERE singleton=1",
+            [], |r| Ok((r.get(0)?,r.get(1)?))
+        )?)
     }
 
     /// Advances once for a committed batch correction or a successful price backfill.

@@ -1,0 +1,72 @@
+#beta-prices { min-width: 0; }
+#price-draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65rem;
+  margin-block-start: 0.6rem;
+  padding: 0.95rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--surface);
+}
+#price-draft p, #price-draft label { color: var(--muted); }
+#price-draft .draft-status {
+  background: var(--accent-wash);
+  color: var(--accent);
+  border-radius: 1rem;
+  padding: 0.15rem 0.65rem;
+}
+.draft-sources, .draft-row {
+  display: grid;
+  align-items: end;
+  gap: 0.6rem;
+}
+.draft-sources {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  padding-block: 0.7rem;
+  border-block: 1px solid var(--line);
+}
+.draft-sources strong { grid-column: 1 / -1; }
+.draft-row {
+  grid-template-columns: 11rem minmax(8rem, 2fr) 7.5rem repeat(4, minmax(0, 1fr)) auto;
+}
+.draft-row label, .draft-sources label {
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.draft-row input, .draft-sources input, .draft-row select { width: 100%; }
+.draft-disabled { grid-column: span 4; align-self: center; }
+#price-draft [aria-invalid="true"] { box-shadow: 0 0 0 1px var(--alert); }
+#price-draft #price-draft-error {
+  color: var(--alert);
+  background: var(--alert-wash);
+  border-radius: 0.45rem;
+  padding: 0.6rem;
+}
+.draft-output { padding-block-start: 0.7rem; border-block-start: 1px solid var(--line); }
+.draft-output button { margin-inline-start: auto; }
+#price-draft-json {
+  width: 100%;
+  padding: 0.7rem;
+  color: var(--ink);
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  resize: vertical;
+  font: 0.8125rem/1.5 ui-monospace, monospace;
+}
+@media (max-width: 60rem) {
+  .draft-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .draft-row button { grid-area: 1 / 4; }
+}
+@media (max-width: 50rem) {
+  .draft-row label:first-child { grid-column: span 2; }
+  .draft-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .draft-row button { grid-area: auto; }
+  .draft-disabled { grid-column: span 2; }
+}
+@media (max-width: 40rem) {
+  .draft-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .draft-sources label { overflow-wrap: anywhere; }
+}

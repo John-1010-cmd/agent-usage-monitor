@@ -4,16 +4,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { checkFixtureCopy } from "./fixture-cli.mjs";
 
-function checkRegistry(change) {
+function checkRegistry(change, args) {
   return checkFixtureCopy((fixtures) => {
     const path = join(fixtures, "capabilities.json");
     const registry = JSON.parse(readFileSync(path, "utf8"));
     change(registry);
     writeFileSync(path, JSON.stringify(registry));
-  });
+  }, args);
 }
 
-function checkObserved(change) {
+function checkObserved(change, args) {
   // 只在 CLI 隔离副本模拟一份授权登记；这里没有真实取证。
   return checkRegistry(({ records }) => {
     const record = structuredClone(records.find(({ source }) => source === "kimi"));
@@ -35,8 +35,25 @@ function checkObserved(change) {
     };
     change(record);
     records.push(record);
-  });
+  }, args);
 }
+
+test("按来源、版本和平台只展示通过登记校验的独立能力", () => {
+  const check = (...args) => checkObserved((record) => {
+    declareHistorical(record);
+  }, ["--capabilities", ...args]);
+  const result = check("kimi", "test-client-1", "macOS");
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /historicalUsage=supported completionTiming=unverified liveSpeed=unverified parentChildAttribution=unverified/u);
+  for (const args of [["kimi", "other", "macOS"], ["codex", "test-client-1", "macOS"], ["kimi", "test-client-1", "Windows"]]) {
+    const missing = check(...args);
+    assert.match(missing.stdout, /historicalUsage=unverified/u);
+    assert.doesNotMatch(missing.stdout, /historicalUsage=supported/u);
+  }
+  const broken = checkObserved((record) => { record.release.liveSpeed.status = "supported"; }, ["--capabilities", "kimi", "test-client-1", "macOS"]);
+  assert.equal(broken.status, 1);
+  assert.doesNotMatch(broken.stdout, /liveSpeed=/u);
+});
 
 function evidenceFor({ source, clientVersion, platform }, summary = "测试用的字段与可归属结论") {
   return { source, clientVersion, platform, kind: "authorized_original_route", summary };
@@ -219,6 +236,67 @@ test("实时只认实际终态前读到的带源时间计数", async (t) => {
   }
 });
 
+test("若登记活跃源时间，须为不晚于首次读取的相对毫秒", () => {
+  const check = (sourceTimeMs) => checkObserved((record) => {
+    declareLive(record).activity.sourceTimeMs = sourceTimeMs;
+  });
+  assertAccepted(check(55));
+  for (const value of [56, -1, "55", null]) {
+    assertRejected(check(value), /\.activity\.sourceTimeMs：/u);
+  }
+});
+
+test("若登记终态首次读取时间，须为不早于终态源时间的相对毫秒", () => {
+  const check = (firstReadTimeMs) => checkObserved((record) => {
+    declareLive(record).terminal.firstReadTimeMs = firstReadTimeMs;
+  });
+  assertAccepted(check(400));
+  assertAccepted(check(550));
+  for (const value of [399, 400.5, "400", null]) {
+    assertRejected(check(value), /\.terminal\.firstReadTimeMs：/u);
+  }
+});
+
+test("后点读到时前点恰满五秒，可证终态前计数，但不能放行实时测速", () => {
+  const check = (status) => checkObserved((record) => {
+    declareHistorical(record);
+    const { terminal, counts } = declareLive(record);
+    terminal.sourceTimeMs = 6000;
+    counts[1].firstReadTimeMs = 5120;
+    record.release.liveSpeed.status = status;
+  }, ["--capabilities", "kimi", "test-client-1", "macOS"]);
+
+  const pending = check("unverified");
+  assertAccepted(pending);
+  assert.match(pending.stdout, /historicalUsage=supported .*liveSpeed=unverified/u);
+  const released = check("supported");
+  assertRejected(released, /\.liveSpeed\.evidence\.counts：/u);
+  assert.doesNotMatch(released.stdout, /liveSpeed=/u);
+});
+
+test("后两点可在同一毫秒首次读到，读取倒序的两点不能配对", () => {
+  const check = (secondRead) => checkObserved((record) => {
+    const { terminal, counts } = declareLive(record);
+    terminal.sourceTimeMs = 6000;
+    counts[1].firstReadTimeMs = secondRead;
+    counts.push({ ...counts[1], sourceTimeMs: 5209, firstReadTimeMs: 5209, cumulativeOutputTokens: 9 });
+  });
+
+  assertAccepted(check(5209));
+  assertRejected(check(5210), /\.liveSpeed\.evidence\.counts：/u);
+});
+
+test("中间计数迟到时，首次读取守序且同窗的首尾两点仍可测速", () => {
+  const result = checkObserved((record) => {
+    const { terminal, counts } = declareLive(record);
+    terminal.sourceTimeMs = 6000;
+    counts[1].firstReadTimeMs = 5500;
+    counts.push({ ...counts[1], sourceTimeMs: 300, firstReadTimeMs: 320, cumulativeOutputTokens: 9 });
+  }, ["--capabilities", "kimi", "test-client-1", "macOS"]);
+  assertAccepted(result);
+  assert.match(result.stdout, /liveSpeed=supported/u);
+});
+
 test("活跃、终态和所有计数须能归给同一响应", async (t) => {
   const mutations = [
     ["终态无响应归属", (evidence) => { delete evidence.terminal.responseAlias; }, /\.terminal\.responseAlias：/u],
@@ -252,6 +330,8 @@ test("历史用量和父子放行需写明本项聚合依据", async (t) => {
   for (const [field, evidenceField] of [
     ["historicalUsage", "usageFields"],
     ["historicalUsage", "cacheSemantics"],
+    ["historicalUsage", "identityBasis"],
+    ["historicalUsage", "replayBasis"],
     ["parentChildAttribution", "identityBasis"],
     ["parentChildAttribution", "replayBasis"],
   ]) {
@@ -287,6 +367,16 @@ test("完成计时实测和估算必须对应不同依据", async (t) => {
   }
 });
 
+test("任务级耗时不能仅靠 source_duration 标签放行单响应计时", () => {
+  const result = checkObserved(record => {
+    Object.assign(record.release.completionTiming, {
+      status: "measured",
+      evidence: { ...evidenceFor(record, "仅观察到任务总耗时"), timingBasis: "source_duration", timingScope: "task" },
+    });
+  });
+  assertRejected(result, /\.completionTiming\.evidence\.timingScope/u);
+});
+
 test("实时读到的证据不能由历史全扫或 mtime 代替", async (t) => {
   for (const readMode of [undefined, "historical_rescan", "file_mtime"]) {
     await t.test(String(readMode), () => {
@@ -303,18 +393,34 @@ function declareHistorical(record) {
       ...evidenceFor(record, "测试用：可按稳定的响应键归集已报告的终态输出"),
       usageFields: ["output_count"],
       cacheSemantics: "只证实输出，输入和缓存留未知",
+      identityBasis: "已证实终态输出属于单次独立响应，按来源和响应键识别",
+      replayBasis: "归档副本保留原键，另一等量调用有独立键",
     },
   });
 }
 
 function assertAccepted({ status, stderr, stdout }) {
   assert.equal(status, 0, `${stderr}${stdout}`);
-  assert.match(stdout, /\[静态通过\] 三来源能力登记/u);
+  assert.match(stdout, /\[静态通过\] 五来源能力登记/u);
   assert.equal(stderr, "");
 }
 
-test("原登记三来源仍可保持未观察，不要求提交观察附件", () => {
+test("五来源可分别保持未观察，不要求提交观察附件", () => {
   assertAccepted(checkFixtureCopy());
+});
+
+test("Antigravity App 和 IDE 分开登记，合成样例不得授权桌面版计量", () => {
+  for (const source of ["antigravity_app", "antigravity_ide"]) {
+    const result = checkFixtureCopy(undefined, ["--capabilities", source, "1.2.3", "macOS"]);
+    assertAccepted(result);
+    assert.match(result.stdout, /无匹配观察.*historicalUsage=unverified/u);
+    assertRejected(checkRegistry(({records}) => {
+      records.find(r => r.source === source).release.historicalUsage.status = "supported";
+    }), /未观察的能力只能待验证/u);
+  }
+  assertRejected(checkRegistry(({records}) => {
+    records.find(r => r.source === "antigravity_ide").client = "Google Antigravity App";
+  }), /客户端名称不匹配/u);
 });
 
 test("无计时和父子证据时仍可放行已证历史用量", () => {
@@ -335,7 +441,7 @@ test("同版本同平台的完整聚合登记可放行，不需要日志、路�
         declareHistorical(record);
         declareLive(record);
         Object.assign(record.release.completionTiming, {
-          status, evidence: { ...evidenceFor(record, summary), timingBasis },
+          status, evidence: { ...evidenceFor(record, summary), timingBasis, timingScope: "response_generation" },
         });
         Object.assign(record.release.parentChildAttribution, {
           status: "supported",
@@ -376,4 +482,20 @@ test("未经观察不能擅自声明支持或不支持", async (t) => {
       assertRejected(result, new RegExp(`\\.${field}\\.status：未观察`, "u"));
     });
   }
+});
+
+
+test("单次静态取证按版本独立列出，仍无原路由放行", () => {
+  const run = (version, invalid = 1) => checkRegistry(({ records }) => {
+    const record = structuredClone(records.find(r => r.source === "kimi" && r.clientVersion === null));
+    record.clientVersion = "static-test";
+    record.platform = "macOS";
+    record.staticCheck = { kind: "single_file", versionBasis: "user_reported", date: "2026-12-17", lines: 3, invalid, partialTail: false };
+    records.push(record);
+  }, ["--capabilities", "kimi", version, "macOS"]);
+  const current = run("static-test");
+  assert.equal(current.status, 0);
+  assert.match(current.stdout, /仅静态取证.*historicalUsage=unverified completionTiming=unverified liveSpeed=unverified parentChildAttribution=unverified/u);
+  assert.match(run("unknown").stdout, /无匹配观察/u);
+  assertRejected(run("static-test", 4), /staticCheck/u);
 });

@@ -78,6 +78,23 @@ pub(crate) fn sync_batch(
     })
 }
 
+impl WireInput<'_> {
+    pub(crate) fn sync_alpha(
+        self,
+        ledger: &Ledger,
+        window: wire_file::Window<'_>,
+        mut bind: impl FnMut(&[u8]) -> Option<Binding>,
+    ) -> Result<wire_file::Receipt, SyncError> {
+        read_and_commit(ledger, self, window, |offset, bytes| {
+            let mut proof = bind(bytes);
+            decode::decode(offset, bytes, &mut |_, kind| match kind {
+                Kind::StepEnd | Kind::UsageRecord => proof.take(),
+                _ => None,
+            })
+        })
+    }
+}
+
 pub(super) fn read_and_commit(
     ledger: &Ledger,
     input: WireInput<'_>,

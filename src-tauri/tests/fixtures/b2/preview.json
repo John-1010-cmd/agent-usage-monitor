@@ -1,0 +1,20 @@
+{
+  "kimi": {
+    "version": "1.7.1", "release": "unverified", "withModel": 1, "timed": 0,
+    "coverage": {"snapshots": 1, "acceptedMeters": 2, "distinctKeys": 1, "foldedWithin": 1, "repeatedAcross": 0, "unchanged": 0},
+    "summary": {"ready": 1, "knownTokens": "160", "incomplete": 1, "folded": 1, "pending": {"unpairedModel": 1}, "uncovered": {}},
+    "added": {"records": 1, "knownTokens": "160", "incomplete": 1, "withModel": 1, "estimated": 0},
+    "correctedBefore": {"records": 0, "knownTokens": null, "incomplete": 0, "withModel": 0, "estimated": 0},
+    "correctedAfter": {"records": 0, "knownTokens": null, "incomplete": 0, "withModel": 0, "estimated": 0},
+    "removed": {"records": 0, "knownTokens": null, "incomplete": 0, "withModel": 0, "estimated": 0}
+  },
+  "codex": {
+    "version": "26.1215.22330", "release": "unverified", "withModel": 1, "timed": 0,
+    "coverage": {"snapshots": 1, "acceptedMeters": 2, "distinctKeys": 1, "foldedWithin": 1, "repeatedAcross": 0, "unchanged": 0},
+    "summary": {"ready": 1, "knownTokens": "200", "incomplete": 0, "folded": 1, "pending": {"unpairedCount": 1}, "uncovered": {}},
+    "added": {"records": 0, "knownTokens": null, "incomplete": 0, "withModel": 0, "estimated": 0},
+    "correctedBefore": {"records": 1, "knownTokens": "90", "incomplete": 1, "withModel": 0, "estimated": 0},
+    "correctedAfter": {"records": 1, "knownTokens": "200", "incomplete": 0, "withModel": 1, "estimated": 0},
+    "removed": {"records": 0, "knownTokens": null, "incomplete": 0, "withModel": 0, "estimated": 0}
+  }
+}

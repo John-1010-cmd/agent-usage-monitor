@@ -12,6 +12,77 @@ use process::{Scratch, at_gate};
 
 const BEFORE: &str = "before-commit";
 
+#[test]
+fn cancelling_after_first_cursor_write_rolls_back_every_batch() {
+    use crate::{
+        codex, preview,
+        sync::{Failure, SelectedFile},
+    };
+    use std::{
+        ops::ControlFlow,
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
+    let root = Scratch::new();
+    let ledger = open(&root.0);
+    const FILE: &str = "rollout-cancel.jsonl";
+    let lines = include_str!("../fixtures/ac1-01/rollout.jsonl").split_inclusive('\n');
+    let data = format!(
+        "{}{}",
+        lines.clone().next().unwrap(),
+        lines.clone().nth(2).unwrap().repeat(520)
+    );
+    std::fs::write(root.0.join(FILE), &data).unwrap();
+    fn make_plan<'a>(ledger: &'a super::Ledger, root: &Path) -> preview::FilesPreview<'a> {
+        preview::plan_import(
+            ledger,
+            vec![SelectedFile::codex(
+                codex::Input {
+                    root,
+                    relative_jsonl: Path::new(FILE),
+                    stream: "cancel",
+                },
+                |_| Some(codex::Binding::Response),
+            )],
+            |_, _| ControlFlow::Continue(()),
+        )
+        .unwrap()
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&writes);
+    let stop = Arc::clone(&cancel);
+    let plan = make_plan(&ledger, &root.0);
+    ledger
+        .db
+        .update_hook(Some(move |_, db: &str, table: &str, _| {
+            if db == "main" && table == "ingest_cursors" {
+                count.fetch_add(1, Ordering::Relaxed);
+                stop.store(true, Ordering::Release);
+            }
+        }));
+    assert_eq!(plan.confirm_cancellable(&cancel), Err(Failure::Cancelled));
+    assert_eq!(writes.load(Ordering::Relaxed), 1);
+    let reopened = open(&root.0);
+    assert_eq!(reopened.cursor("codex", "cancel").unwrap(), 0);
+    assert_eq!(reopened.source_revision("codex").unwrap(), 0);
+    assert!(
+        reopened
+            .get("codex", "synthetic-response-c")
+            .unwrap()
+            .is_none()
+    );
+    make_plan(&reopened, &root.0).confirm().unwrap();
+    assert_eq!(
+        reopened.cursor("codex", "cancel").unwrap(),
+        data.len() as u64
+    );
+    assert!(make_plan(&reopened, &root.0).changes().is_empty());
+}
+
 fn arm_commit_gate(ledger: &super::Ledger, cut: &'static str) {
     use std::sync::{
         Arc,

@@ -453,6 +453,18 @@ fn multi_preview_late_model_is_a_net_correction_only_if_the_step_already_existed
         db.last_sync_success_ms(Source::Kimi).unwrap(),
         seeded.kimi.last_success_ms
     );
+    let plan = preview::files(&db, vec![steps(), hints()]).unwrap();
+    let diff = plan.totals(Source::Kimi).unwrap();
+    assert_eq!(
+        (
+            diff.added.records,
+            diff.corrected_before.with_model,
+            diff.corrected_after.with_model
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(diff.corrected_after.known_tokens, Some(27));
+    drop(plan);
     let actual = sync_once(&db, &mut [steps(), hints()]);
     assert_eq!(actual.kimi.effects(), later.effects());
     let stored = run.ledger().get("kimi", &key).unwrap().unwrap();
