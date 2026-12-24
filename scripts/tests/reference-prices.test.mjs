@@ -24,6 +24,29 @@ test("模型预设按准确名称和适用来源匹配，系列、未知型号�
   assert.equal(priceFor(defaultPrices, "antigravity_app", neon + "-private"), null);
 });
 
+test("Claude Opus 5.5 仅为 App 已确认档位预设参考价，自定义覆盖与停用逐档独立", () => {
+  const app = "antigravity_app";
+  const high = "claude-opus-5-5-high";
+  const medium = "claude-opus-5-5-medium";
+  for (const model of [medium, high]) {
+    assert.ok(priceModels.includes(model));
+    assert.deepEqual(priceFor(defaultPrices, app, model), {
+      origin: "powertools", base: { input: 4000000n, cache: 200000n, output: 20000000n, write: 5000000n },
+    });
+    for (const other of ["codex", "kimi", "antigravity_ide"]) {
+      assert.equal(priceFor(defaultPrices, other, model), null);
+    }
+  }
+  for (const model of ["claude-opus-5-5", "claude-opus-5-5-low", high + "-private", "claude-sonnet-5-5-high"]) {
+    assert.equal(priceFor(defaultPrices, app, model), null);
+  }
+  const rates = { input: 10n, cache: 2n, output: 30n, write: 20n };
+  const prices = changePrice(defaultPrices, "all", high, rates);
+  assert.deepEqual(priceFor(prices, app, high), { base: rates, origin: "custom" });
+  assert.equal(priceFor(changePrice(prices, app, high, null), app, high), null);
+  assert.equal(priceFor(prices, app, medium).origin, "powertools");
+});
+
 test("按单次含读写缓存的总输入选长价，已分组数据可指定档位", () => {
   const cost = (usage, long) => quote(defaultPrices, "codex", astra, usage, long).cost;
   const short = 72000n * 8000000n + 199999n * 400000n + 10000000n + 100n * 40000000n;

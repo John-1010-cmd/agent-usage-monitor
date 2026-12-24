@@ -10,6 +10,7 @@ import "./features/dashboard/pricing-draft.css";
 import "./features/dashboard/beta-tools.css";
 import "./features/dashboard/workspace.css";
 import "./features/dashboard/local-stats.css";
+import "./features/dashboard/glass.css";
 
 const container = document.getElementById("root");
 

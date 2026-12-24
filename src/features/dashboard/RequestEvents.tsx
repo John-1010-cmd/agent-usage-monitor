@@ -4,7 +4,7 @@ import type { PriceBook } from "./reference-prices";
 import { names } from "./monitor-format";
 import { metrics, modelName } from "./token-metrics";
 import { tokenAmount as amount } from "./TokenAmount";
-import { modelKey, speed, type DateFilter, type Readings } from "./stats-summary";
+import { modelKey, rate, speed, type DateFilter, type Readings } from "./stats-summary";
 import { timingBasis } from "./timing-format";
 import { SourceIcon } from "./SourceIcon";
 
@@ -16,11 +16,28 @@ const clock = (at: number) => new Date(at + 8 * 3600_000).toISOString();
 const pageSize = 15;
 
 function hasSpeed(event: RequestEvent) {
-  return event.generationMs !== null || !!event.content;
+  return !!event.estimate || event.generationMs !== null || !!event.content;
 }
 
 function TimingCell({ client, event }: { client: Client; event: RequestEvent }) {
   const first = event.firstMs === null ? null : "首字 " + (Number(event.firstMs) / 1000).toFixed(2) + " s";
+  if (event.estimate) {
+    const basis = timingBasis(client, false, true);
+    const timedOutput = BigInt(event.values[2]!);
+    const duration = fmt.format(BigInt(event.estimate.ms));
+    return <td className="event-estimate" title={`${fmt.format(timedOutput)} Token / ${duration} 毫秒。\n${basis.note}`}>
+      {rate(BigInt(event.estimate.speedTenths))} tok/s
+      <small>{basis.label}</small>
+      {first && <small>{first}</small>}
+      {(event.generationMs || event.content) && <details>
+        <summary>其他计时</summary>
+        {event.generationMs && <small>响应 {speed({ timedOutput, ms: BigInt(event.generationMs) })} tok/s</small>}
+        {event.content && <small>正文 {speed({
+          timedOutput: BigInt(event.content.tokens), ms: BigInt(event.content.ms),
+        })} tok/s</small>}
+      </details>}
+    </td>;
+  }
   if (!hasSpeed(event)) {
     if (event.multiResponseTurn) return <td className="no-timing"
       title="同一轮有多次响应，缺少本次生成时长。可核对的正文计时只计入模型汇总。">
@@ -47,7 +64,7 @@ function TimingCell({ client, event }: { client: Client; event: RequestEvent }) 
 export function RequestEvents({ prices, readings, ready, filter, interval }: Props) {
   const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
-  const [timing, setTiming] = useState("all");
+  const [requestedTiming, setTiming] = useState("all");
   const selected = ready.filter(c => !filter.client || c === filter.client);
   const matched = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -64,15 +81,20 @@ export function RequestEvents({ prices, readings, ready, filter, interval }: Pro
       });
     }).sort((a, b) => b.event.atMs - a.event.atMs);
   }, [readings, ready, filter, query, interval]);
+  const codex = matched.filter(({ client }) => client === "codex");
+  const estimateCount = codex.filter(({ event }) => event.estimate).length;
+  // A refresh or filter change can remove all estimate samples. Never hide
+  // the remaining rows behind an option the user cannot see.
+  const timing = !estimateCount && requestedTiming === "estimate" ? "all" : requestedTiming;
   const rows = matched.filter(({ event }) => {
     if (timing === "speed") return hasSpeed(event);
+    if (timing === "estimate") return !!event.estimate;
     if (timing === "first") return event.firstMs !== null;
     if (timing === "none") return !hasSpeed(event) && event.firstMs === null;
     return true;
   });
   const measured = matched.filter(({ event }) => hasSpeed(event)).length;
   const firstCount = matched.filter(({ event }) => event.firstMs !== null).length;
-  const codex = matched.filter(({ client }) => client === "codex");
   const codexMeasured = codex.filter(({ event }) => hasSpeed(event)).length;
   const codexFirst = codex.filter(({ event }) => event.firstMs !== null).length;
   const last = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
@@ -85,6 +107,7 @@ export function RequestEvents({ prices, readings, ready, filter, interval }: Pro
           <select id="event-timing" aria-label="筛选计时数据" value={timing}
             onChange={e => { setPage(0); setTiming(e.target.value); }}>
             <option value="all">全部请求</option><option value="speed">可测速</option>
+            {estimateCount > 0 && <option value="estimate">响应估算</option>}
             <option value="first">有首字计时</option><option value="none">暂无计时</option>
           </select>
           <input type="search" id="event-search" placeholder="搜索模型或来源" aria-label="搜索模型或来源"
@@ -93,14 +116,15 @@ export function RequestEvents({ prices, readings, ready, filter, interval }: Pro
       </header>
       {matched.length > 0 && <p id="event-coverage" role="status">
         匹配 {fmt.format(matched.length)} 条 · 可测速 {fmt.format(measured)} 条 · 有首字计时 {fmt.format(firstCount)} 条
+        {estimateCount > 0 && <> · Codex 响应估算 {fmt.format(estimateCount)} / {fmt.format(codex.length)} 条</>}
       </p>}
       {codex.length > 0 && <div id="event-codex-note">
         {codex.length < matched.length && <span>其中 Codex {fmt.format(codex.length)} 条 · 可测速 {fmt.format(codexMeasured)} 条 · 有首字计时 {fmt.format(codexFirst)} 条</span>}
         <details>
           <summary>Codex 计时说明</summary>
-          <p>只有输出 Token 数和本次生成时长都已知，才能计算响应速度。没有响应时长时，单次响应可用持续至少 1 秒的正文单独测速。</p>
-          <p>「同轮多响应」表示这一轮有多次响应，无法把正文计时分给某一次。可核对的正文仍计入模型汇总。「缺单次计时」表示没有可用于本次测速的计时。</p>
-          <p>整轮首字时间和工具执行时间不分摊给请求。缺少计时的请求仍计入 Token 用量。选择「可测速」即可只看有速度的请求。</p>
+          <p>响应估算用输出 Token 数除以日志中可核对的请求耗时。输出含推理 Token，耗时包含等待首次输出的时间。整轮首字时间不分摊给单次请求。</p>
+          <p>耗时不足 100 毫秒的请求不参与估算。均速按有效输出总量除以对应总耗时计算。峰值仅统计耗时至少 1 秒且输出至少 100 Token 的请求，短响应较快时均速可能超过峰值。</p>
+          <p>正文计时单独统计持续至少 1 秒的正文。「同轮多响应」表示正文计时无法分给某一次响应，仍可计入模型汇总。「缺单次计时」表示日志不足以测速。缺少计时的请求仍计入 Token 用量。</p>
         </details>
       </div>}
       {rows.length ? <div className="overview-scroll" role="region" aria-label="请求计量明细" tabIndex={0}>
@@ -111,7 +135,7 @@ export function RequestEvents({ prices, readings, ready, filter, interval }: Pro
         </tr></thead><tbody>{rows.slice(index * pageSize, (index + 1) * pageSize).map(({ client, event, name, native }, i) => {
           const stamp = clock(event.atMs);
           const item = metrics(client, native, event.values.map(sum => ({ sum, n: sum === null ? 0 : 1 })), 1, event.model, prices);
-          return <tr key={i} data-client={client}>
+          return <tr key={[client, event.atMs, event.model, index, i].join("/")} data-client={client}>
             <th scope="row">{stamp.slice(11, 19)}<small>{stamp.slice(0, 10)}</small></th>
             <td><span className="event-model">{name}</span>
               <small className="table-source"><SourceIcon client={client} />{names[client]}</small></td>
@@ -130,7 +154,6 @@ export function RequestEvents({ prices, readings, ready, filter, interval }: Pro
         <span>{index + 1} / {last + 1}</span>
         <button type="button" onClick={() => setPage(index + 1)} disabled={index === last}>下一页</button>
       </div>}
-      <p>每个来源保留最近 4,096 条有明确时间的去重计量供查阅。汇总统计覆盖全部历史，不受明细条数限制。</p>
     </section>}
 
   </>;

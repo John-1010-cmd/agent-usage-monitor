@@ -24,7 +24,7 @@ function fields(value: unknown, keys: string[]): value is Record<string, unknown
     && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
 }
 
-// Mirror the public labels accepted by usage_breakdown::model_label. Models
+// Mirror the public labels accepted by usage_breakdown::app_model_label. Models
 // discovered from a reading may be editable even without a built-in rate.
 function publicModel(value: unknown): value is string {
   return typeof value === "string" && exactModel(value) && (priceModels.includes(value)

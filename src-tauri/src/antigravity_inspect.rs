@@ -159,7 +159,7 @@ impl Visitor<'_> for Timestamp {
     }
 }
 
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     version.len() <= 64
         && (2..=4).contains(&version.split('.').count())
         && version

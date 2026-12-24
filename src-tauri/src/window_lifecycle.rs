@@ -39,7 +39,10 @@ pub fn handle(app: &AppHandle, event: &RunEvent) {
             label,
             event: WindowEvent::Destroyed,
             ..
-        } if label == "main" => crate::dashboard_ipc::cancel_foreground(app),
+        } if label == "main" => {
+            crate::candidate_menu::revoke_refresh();
+            crate::dashboard_ipc::cancel_all_reads(app)
+        }
         // Switching focus is routine during a long pass. Stop only when the
         // window actually goes away or the foreground task is cancelled.
         RunEvent::WindowEvent {
@@ -53,10 +56,13 @@ pub fn handle(app: &AppHandle, event: &RunEvent) {
         {
             crate::dashboard_ipc::cancel_foreground(app)
         }
-        RunEvent::ExitRequested { .. } => crate::dashboard_ipc::cancel_foreground(app),
+        RunEvent::ExitRequested { .. } => {
+            crate::candidate_menu::revoke_refresh();
+            crate::dashboard_ipc::cancel_all_reads(app)
+        }
         RunEvent::Exit => {
             crate::candidate_menu::remove();
-            crate::dashboard_ipc::cancel_foreground(app)
+            crate::dashboard_ipc::cancel_all_reads(app)
         }
         RunEvent::Reopen { .. } => restore(app),
         // Stopping a read never prevents Quit, even while hidden.

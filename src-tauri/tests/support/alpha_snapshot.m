@@ -4,10 +4,10 @@
 
 // Only the private test window changes appearance. Never change defaults
 // or request display capture permission.
-void aum_alpha_appearance(void *raw, bool dark, bool narrow) {
+void aum_alpha_appearance(void *raw, bool dark, bool narrow, bool wide) {
     WKWebView *view = (__bridge WKWebView *)raw;
     view.window.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-    [view.window setContentSize:NSMakeSize(narrow ? 440 : 960, 640)];
+    [view.window setContentSize:wide ? NSMakeSize(1180, 780) : NSMakeSize(narrow ? 440 : 960, 640)];
 }
 
 // This is only for the synthetic Alpha smoke driver. Restore its own window

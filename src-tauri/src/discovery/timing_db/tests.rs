@@ -218,3 +218,26 @@ fn cancellation_before_or_during_query_never_publishes_results() {
     assert_eq!(result, None);
     assert!(!home.file("-shm").exists());
 }
+
+#[test]
+fn cached_projection_rechecks_database_wal_and_journal() {
+    use super::project_timing;
+    let home = Home::new();
+    home.seed(true);
+    let stop = AtomicBool::new(false);
+    let prior = project_timing(&home.0, SESSION, &stop, None, count).unwrap();
+    let hit = project_timing(&home.0, SESSION, &stop, Some(&prior), |_| {
+        panic!("unchanged")
+    })
+    .unwrap();
+    assert!(std::sync::Arc::ptr_eq(&prior, &hit));
+    assert_eq!(hit.value, 3);
+    fs::remove_file(home.file("-wal")).unwrap();
+    let main = project_timing(&home.0, SESSION, &stop, Some(&hit), count).unwrap();
+    assert_eq!(main.value, 1);
+    fs::write(home.file("-journal"), []).unwrap();
+    assert!(project_timing(&home.0, SESSION, &stop, Some(&main), count).is_none());
+    fs::remove_file(home.file("-journal")).unwrap();
+    fs::write(home.file(""), b"truncated").unwrap();
+    assert!(project_timing(&home.0, SESSION, &stop, Some(&main), count).is_none());
+}

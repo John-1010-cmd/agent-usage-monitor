@@ -140,13 +140,26 @@ impl Home {
         h
     }
     fn transcript(&self, indices: &[u64], direct: Option<u64>) {
+        self.transcript_for(indices, direct, "gemini-4-neon-xhigh");
+    }
+    fn transcript_for(&self, indices: &[u64], direct: Option<u64>, model: &str) {
         let folder = self
             .0
             .join(".gemini/antigravity/brain")
             .join(SESSION)
             .join(".system_generated/logs");
         fs::create_dir_all(&folder).unwrap();
-        let lines=indices.iter().map(|idx|format!("{}\n",json!({"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":idx,"created_at":"2025-01-01T00:00:00Z","input_tokens":19,"cache_read_tokens":90,"output_tokens":600,"model":"gemini-4-neon-xhigh","generation_duration_ms":direct}))).collect::<String>();
+        let lines = indices
+            .iter()
+            .map(|idx| {
+                let step = json!({
+                    "type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","step_index":idx,
+                    "created_at":"2025-01-01T00:00:00Z","input_tokens":19,"cache_read_tokens":90,
+                    "output_tokens":600,"model":model,"generation_duration_ms":direct
+                });
+                format!("{step}\n")
+            })
+            .collect::<String>();
         fs::write(folder.join("transcript.jsonl"), lines).unwrap();
     }
     fn db(&self) -> PathBuf {
@@ -179,6 +192,51 @@ fn real_step_projection_reads_both_clocks_once_without_creating_sidecars() {
     h.transcript(&[9], Some(8000));
     let conflict = h.bucket();
     assert_eq!((conflict.timed, conflict.first_count), (0, 1));
+}
+
+#[test]
+fn helium_planner_alias_pairs_only_with_its_versioned_generation() {
+    let h = Home::app(4000);
+    h.transcript_for(&[9, 9], None, "gemini-helium-xhigh");
+    let mismatch = h.bucket();
+    assert_eq!(
+        (mismatch.records, mismatch.timed, mismatch.first_count),
+        (1, 0, 0)
+    );
+    Connection::open(h.db())
+        .unwrap()
+        .execute(
+            "UPDATE gen_metadata SET data=?1",
+            [generation(4000, "gemini-4-helium", 600)],
+        )
+        .unwrap();
+    let row = h.bucket();
+    assert_eq!(row.model.as_deref(), Some("gemini-4-helium-xhigh"));
+    assert_eq!((row.records, row.timed, row.first_count), (1, 1, 1));
+    assert_eq!(row.fields[2].sum.as_deref(), Some("600"));
+}
+
+#[test]
+fn opus_generation_must_match_the_exact_planner_level() {
+    let h = Home::app(4000);
+    for model in ["claude-opus-5-5-high", "claude-opus-5-5-medium"] {
+        h.transcript_for(&[9], None, model);
+        // The previous generation belongs to Neon or the other Opus level.
+        let mismatch = h.bucket();
+        assert_eq!(mismatch.model.as_deref(), Some(model));
+        assert_eq!((mismatch.timed, mismatch.first_count), (0, 0));
+        Connection::open(h.db())
+            .unwrap()
+            .execute(
+                "UPDATE gen_metadata SET data=?1",
+                [generation(4000, model, 600)],
+            )
+            .unwrap();
+        let row = h.bucket();
+        assert_eq!(row.model.as_deref(), Some(model));
+        assert_eq!((row.records, row.timed, row.first_count), (1, 1, 1));
+        assert_eq!(row.peak_tenths.as_deref(), Some("1500"));
+    }
 }
 
 #[test]

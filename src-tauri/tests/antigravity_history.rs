@@ -240,6 +240,50 @@ fn native(step: u64, output: u64) -> String {
 }
 
 #[test]
+fn app_planner_names_stay_scoped_and_keep_replay_identity() {
+    let row = |model| native(1, 5).replace("private-model", model);
+    for (source, raw, expected) in [
+        (APP, "gemini-helium", Some("gemini-4-helium")),
+        (APP, "gemini-helium-medium", Some("gemini-4-helium-medium")),
+        (APP, "gemini-4-helium-high", Some("gemini-4-helium-high")),
+        (APP, "gemini-helium-private", None),
+        (APP, "provider/gemini-helium-medium", None),
+        (IDE, "gemini-helium-medium", None),
+        (
+            APP,
+            "claude-opus-5-5-medium",
+            Some("claude-opus-5-5-medium"),
+        ),
+        (APP, "claude-opus-5-5-high", Some("claude-opus-5-5-high")),
+        (APP, "claude-opus-5-5", None),
+        (APP, "claude-opus-5-5-low", None),
+        (APP, "claude-opus-5-6-high", None),
+        (APP, "claude-sonnet-5-5-high", None),
+        (APP, "provider/claude-opus-5-5-medium", None),
+        (IDE, "claude-opus-5-5-high", None),
+    ] {
+        let mut h = History::new(source);
+        add_native(&mut h, "room", &[&row(raw)]);
+        let report = h.finish();
+        let rows = report.breakdown.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model.as_deref(), expected);
+        assert_eq!(rows[0].fields[2].sum.as_deref(), Some("5"));
+    }
+    for raw in ["gemini-helium-medium", "claude-opus-5-5-high"] {
+        let generic = google("r", 34).replace("sensitive-model", raw);
+        assert_eq!(read(&[&generic]).breakdown.rows()[0].model, None);
+    }
+    let mut h = History::new(APP);
+    add_native(
+        &mut h,
+        "room",
+        &[&row("gemini-helium-medium"), &row("gemini-4-helium-medium")],
+    );
+    assert_eq!(h.finish().excluded_keys, 1);
+}
+
+#[test]
 fn native_timing_only_attaches_to_deduplicated_completed_generation() {
     let row = native(1, 5).replace("private-model", "provider/Gemini-3-Pro-High");
     let timed = row.replace("\"status\":", "\"generation_duration_ms\":105,\"status\":");

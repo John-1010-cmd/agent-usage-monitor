@@ -2,10 +2,10 @@
 //! reach the dashboard. An unknown day/model keeps its share of the totals.
 use crate::{recent::generation_sample, usage_snapshot::Counter};
 use chrono::NaiveDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Deserialize)]
 pub struct Measure {
     pub n: u32,
     pub sum: Option<String>,
@@ -20,7 +20,7 @@ impl From<&Counter> for Measure {
     }
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bucket {
     pub date: Option<String>,
@@ -36,12 +36,14 @@ pub struct Bucket {
     pub skipped_timing: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<ContentTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<EstimateTiming>,
     pub parts: Vec<Part>,
 }
 
 // Codex times visible message text independently. Do not include reasoning
 // or silently mix this rate with a complete response.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentTiming {
     pub timed: u32,
@@ -51,16 +53,75 @@ pub struct ContentTiming {
     pub peak_tenths: String,
 }
 
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Debug, PartialEq, Eq, Deserialize)]
 pub struct ContentSample {
     pub tokens: String,
     pub ms: String,
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateTiming {
+    pub timed: u32,
+    pub tokens: String,
+    pub ms: String,
+    pub peak_tenths: Option<String>,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstimateSample {
+    pub ms: String,
+    pub speed_tenths: String,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct EstimateTotals {
+    timed: u32,
+    tokens: u128,
+    ms: u128,
+    peak_tenths: Option<u128>,
+}
+
+fn rate_tenths(tokens: u64, ms: u64) -> u128 {
+    (u128::from(tokens) * 10_000 + u128::from(ms) / 2) / u128::from(ms)
+}
+
+// The Codex request window includes time to first output. Keep these sums
+// independent of measured generation times and visible-message durations.
+const MIN_ESTIMATE_MS: u64 = 100;
+const MIN_PEAK_MS: u64 = 1_000;
+const MIN_PEAK_OUTPUT: u64 = 100;
+
+impl EstimateTotals {
+    fn add(&mut self, output: u64, ms: u64) -> EstimateSample {
+        self.timed += 1;
+        self.tokens += u128::from(output);
+        self.ms += u128::from(ms);
+        let rate = rate_tenths(output, ms);
+        if ms >= MIN_PEAK_MS && output >= MIN_PEAK_OUTPUT {
+            self.peak_tenths = Some(rate.max(self.peak_tenths.unwrap_or(0)));
+        }
+        EstimateSample {
+            ms: ms.to_string(),
+            speed_tenths: rate.to_string(),
+        }
+    }
+
+    fn finish(self) -> EstimateTiming {
+        EstimateTiming {
+            timed: self.timed,
+            tokens: self.tokens.to_string(),
+            ms: self.ms.to_string(),
+            peak_tenths: self.peak_tenths.map(|n| n.to_string()),
+        }
+    }
+}
+
 // Each part keeps the per-request price tier and field availability.
 // The 4096-entry window used by the event table must not truncate a chart
 // or make a day's combined inputs look like one long-context request.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Debug, PartialEq, Eq, Clone, Deserialize)]
 pub struct Part {
     pub hour: Option<u8>,
     pub long: bool,
@@ -68,24 +129,26 @@ pub struct Part {
     pub values: [Option<String>; 5],
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 struct PartSum {
     records: u32,
     sums: [Option<u128>; 5],
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct PartKey {
     hour: Option<u8>,
     long: bool,
     present: [bool; 5],
 }
 
+#[derive(Clone, Copy)]
 enum Meter {
     Standard,
     Codex {
         content: Option<(u64, u64)>,
         single_response: Option<bool>,
+        estimate_ms: Option<u64>,
     },
     NativeStream,
     Kimi,
@@ -99,9 +162,9 @@ struct Timing {
     meter: Meter,
 }
 
-/// A window-only projection of a deduplicated metering event. Never include
+/// A display projection of a deduplicated metering event. Never include
 /// paths, identifiers, messages, or deployment names.
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestEvent {
     pub at_ms: i64,
@@ -111,12 +174,14 @@ pub struct RequestEvent {
     pub first_ms: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<ContentSample>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<EstimateSample>,
     // Only a scope hint. No thread, turn or timing is assigned to a row.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_response_turn: bool,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 struct Totals {
     records: u32,
     fields: [Counter; 5],
@@ -129,12 +194,13 @@ struct Totals {
     content_ms: Counter,
     aggregate_only: u32,
     content_peak: Option<u128>,
+    estimate: Option<EstimateTotals>,
     parts: BTreeMap<PartKey, PartSum>,
 }
 
 type Dimension = (Option<NaiveDate>, Option<String>);
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Breakdown {
     totals: BTreeMap<Dimension, Totals>,
     events: BTreeMap<(i64, u64), RequestEvent>,
@@ -190,6 +256,7 @@ impl Breakdown {
         first_ms: Option<u64>,
         content: Option<(u64, u64)>,
         single_response: Option<bool>,
+        estimate_ms: Option<u64>,
     ) {
         self.record(
             date,
@@ -202,6 +269,7 @@ impl Breakdown {
                 meter: Meter::Codex {
                     content,
                     single_response,
+                    estimate_ms,
                 },
             },
         );
@@ -218,7 +286,7 @@ impl Breakdown {
     ) {
         self.record(
             date,
-            model.and_then(model_label),
+            model.and_then(app_model_label),
             values,
             Timing {
                 generation_ms,
@@ -240,7 +308,7 @@ impl Breakdown {
     ) {
         self.record(
             date,
-            model.and_then(model_label),
+            model.and_then(app_model_label),
             values,
             Timing {
                 generation_ms,
@@ -339,22 +407,37 @@ impl Breakdown {
             row.first_ms.add(first);
         }
         if let Some((output, ms)) = sample {
-            let rate = (u128::from(output) * 10_000 + u128::from(ms) / 2) / u128::from(ms);
+            let rate = rate_tenths(output, ms);
             row.peak_tenths = Some(rate.max(row.peak_tenths.unwrap_or_default()));
             row.timed_output.add(output);
             row.generation_ms.add(ms);
         }
+        // Codex output already includes reasoning. Never count it a second
+        // time, and never let a rejected timing sample affect token totals.
+        let estimate = match (meter, values[2]) {
+            (
+                Meter::Codex {
+                    estimate_ms: Some(ms),
+                    ..
+                },
+                Some(output),
+            ) if output > 0 && ms >= MIN_ESTIMATE_MS && date.is_some() && at_ms.is_some() => {
+                Some(row.estimate.get_or_insert_default().add(output, ms))
+            }
+            _ => None,
+        };
         let content = match meter {
             Meter::Codex {
                 content: Some((tokens, ms)),
                 single_response: Some(single_response),
+                ..
             } if tokens > 0
                 && ms >= 1000
                 && values[2].zip(values[3]).is_some_and(|(total, reasoning)| {
                     total.saturating_sub(reasoning) >= tokens
                 }) =>
             {
-                let rate = (u128::from(tokens) * 10_000 + u128::from(ms) / 2) / u128::from(ms);
+                let rate = rate_tenths(tokens, ms);
                 row.content_peak = Some(row.content_peak.unwrap_or(0).max(rate));
                 row.content_tokens.add(tokens);
                 row.content_ms.add(ms);
@@ -377,6 +460,7 @@ impl Breakdown {
                     values: values.map(|v| v.map(|n| n.to_string())),
                     generation_ms: sample.map(|(_, ms)| ms.to_string()),
                     content,
+                    estimate,
                     multi_response_turn: sample.is_none()
                         && matches!(
                             meter,
@@ -412,6 +496,7 @@ impl Breakdown {
                 fields: row.fields.each_ref().map(Measure::from),
                 timed: row.timed_output.n,
                 skipped_timing: row.skipped_timing,
+                estimate: row.estimate.map(EstimateTotals::finish),
                 content: row.content_peak.map(|peak| ContentTiming {
                     timed: row.content_tokens.n,
                     aggregate_only: row.aggregate_only,
@@ -436,6 +521,16 @@ impl Breakdown {
                 generation_ms: row.generation_ms.sum.map(|n| n.to_string()),
             })
             .collect()
+    }
+}
+
+// Only App planner records and the explicit price editor use the additional
+// labels. Both effort levels occur verbatim in the generation metadata.
+// Never accept provider aliases, other levels or arbitrary Claude versions.
+pub(crate) fn app_model_label(raw: &str) -> Option<String> {
+    match raw {
+        "claude-opus-5-5-high" | "claude-opus-5-5-medium" => Some(raw.to_owned()),
+        _ => model_label(raw),
     }
 }
 
@@ -590,4 +685,87 @@ pub fn model_label(raw: &str) -> Option<String> {
         }
     };
     known.then_some(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_request_estimate_uses_only_paired_output_and_separates_peak_eligibility() {
+        let mut history = Breakdown::default();
+        let date = NaiveDate::from_ymd_opt(2026, 1, 1);
+        for (index, (output, elapsed)) in [
+            (200, None),
+            (500, Some(99)),
+            (0, Some(5_000)),
+            (200, Some(100)),
+            (99, Some(1_000)),
+            (300, Some(999)),
+            (100, Some(1_000)),
+            (200, Some(3_000)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            history.add_codex_at(
+                date,
+                Some("gpt-6.3-astra"),
+                [
+                    Some(1),
+                    Some(0),
+                    Some(output),
+                    Some(output / 2),
+                    Some(output + 1),
+                ],
+                None,
+                Some(1_767_225_600_000 + index as i64),
+                None,
+                None,
+                Some(false),
+                elapsed,
+            );
+        }
+        let (rows, events) = history.into_parts();
+        assert_eq!(rows[0].records, 8);
+        assert_eq!(rows[0].fields[2].sum.as_deref(), Some("1599"));
+        assert_eq!(rows[0].timed, 0);
+        assert_eq!(rows[0].first_count, 0);
+        assert_eq!(
+            serde_json::to_value(&rows[0].estimate).unwrap(),
+            json!({"timed":5, "tokens":"899", "ms":"6099", "peakTenths":"1000"})
+        );
+        assert_eq!(
+            serde_json::to_value(&events[0].estimate).unwrap(),
+            json!({"ms":"3000", "speedTenths":"667"})
+        );
+        assert!(events[0].multi_response_turn);
+        assert!(events[5..].iter().all(|event| event.estimate.is_none()));
+    }
+
+    #[test]
+    fn codex_short_estimate_never_borrows_an_independent_peak_or_first_token() {
+        let mut history = Breakdown::default();
+        history.add_codex_at(
+            NaiveDate::from_ymd_opt(2026, 1, 1),
+            Some("gpt-6.3-astra"),
+            [Some(100), Some(10), Some(99), Some(30), Some(199)],
+            Some(1_500),
+            Some(1_767_225_600_000),
+            None,
+            Some((60, 1_000)),
+            Some(true),
+            Some(2_000),
+        );
+        let (rows, events) = history.into_parts();
+        assert_eq!(rows[0].peak_tenths.as_deref(), Some("660"));
+        assert_eq!(rows[0].content.as_ref().unwrap().peak_tenths, "600");
+        assert_eq!(
+            serde_json::to_value(&rows[0].estimate).unwrap(),
+            json!({"timed":1, "tokens":"99", "ms":"2000", "peakTenths":null})
+        );
+        assert_eq!(events[0].estimate.as_ref().unwrap().speed_tenths, "495");
+        assert!(events[0].first_ms.is_none());
+    }
 }

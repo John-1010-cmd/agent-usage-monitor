@@ -2,6 +2,8 @@
 //! This module cannot discover paths, write a ledger or grant capabilities.
 
 mod codex_content;
+mod codex_response;
+pub(crate) mod keyed;
 mod model_links;
 mod related;
 use crate::{
@@ -27,7 +29,7 @@ pub enum Error {
     Unsupported,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counter {
     pub n: u32,
     pub sum: Option<u128>,
@@ -150,14 +152,25 @@ struct Origin {
     thread_id: Option<String>,
 }
 
+// Codex marks noninteractive CLI runs as SessionSource::Exec. Only the
+// full-history reader includes those rollouts, never the diagnostic or
+// reviewed-import preflight.
+fn app_source(source: &str, full_history: bool) -> bool {
+    matches!(
+        source,
+        "cli" | "vscode" | "desktop" | "app-server" | "app_server"
+    ) || (full_history && source == "exec")
+}
+
 fn main_session(line: &[u8]) -> Option<Key> {
+    main_session_for_scope(line, false)
+}
+
+fn main_session_for_scope(line: &[u8], full_history: bool) -> Option<Key> {
     let Object(header) = serde_json::from_slice::<Object<Header>>(line).ok()?;
     let Object(p) = header.payload;
     (header.kind == "session_meta"
-        && matches!(
-            p.source.as_str(),
-            "cli" | "vscode" | "desktop" | "app-server" | "app_server"
-        )
+        && app_source(&p.source, full_history)
         && valid_identifier(&p.id)
         && [p.session_id, p.thread_id]
             .into_iter()
@@ -179,10 +192,6 @@ pub fn codex_primary(header: &[u8]) -> bool {
 /// The file reader remains responsible for keeping the first row separate.
 pub fn codex_history_primary(header: &[u8]) -> bool {
     codex_header(header).is_some_and(|line| main_session(line).is_some())
-}
-
-pub(crate) fn known_history_header(header: &[u8]) -> bool {
-    codex_header(header).is_some_and(|line| related::owner(line).is_some())
 }
 
 fn codex_header(header: &[u8]) -> Option<&[u8]> {
@@ -375,9 +384,10 @@ fn day(ms: i64) -> Option<NaiveDate> {
     Some((instant + TimeDelta::hours(8)).date_naive())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Projection {
     codex_message: Option<codex_content::Pending>,
+    codex_clock: codex_response::Clock,
     content_links: codex_content::Links,
     model_links: model_links::Links,
     errors: crate::history_errors::Failures,
@@ -398,6 +408,7 @@ struct Projection {
     primary_rows: u32,
     with_usage: u32,
     missing_key: u32,
+    #[serde(with = "crate::usage_snapshot::keyed")]
     groups: BTreeMap<Key, Group>,
 }
 
@@ -584,12 +595,16 @@ impl Projection {
         {
             Ok(Object(tags)) => {
                 if tags.kind == "session_meta" {
+                    self.codex_clock = Default::default();
                     return self.codex_header(line);
                 }
                 let Some(Object(payload)) = tags.payload else {
+                    // The missing payload could have carried a turn boundary.
+                    self.codex_clock = Default::default();
                     return Ok(());
                 };
                 if !payload.usage.0 && !payload.token_usage.0 {
+                    self.observe_codex_frame(&tags.kind, payload.kind.as_deref(), line);
                     self.codex_message = codex_content::advance(
                         previous,
                         &tags.kind,
@@ -597,6 +612,13 @@ impl Projection {
                         line,
                         self.session,
                     );
+                } else if tags.kind != "token_usage_record"
+                    || !payload.usage.0
+                    || payload.token_usage.0
+                {
+                    // A receipt on a terminal event must not hide the
+                    // cancellation/completion from a pending estimator.
+                    self.codex_clock = Default::default();
                 }
                 if tags.kind == "event_msg"
                     && matches!(
@@ -616,6 +638,7 @@ impl Projection {
             // A malformed header must still reject this file. A duplicate
             // usage key with an identifiable owner must poison that key.
             Err(_) => {
+                self.codex_clock = Default::default();
                 let Object(tag) = serde_json::from_slice::<Object<Tag>>(line)?;
                 if tag.kind == "session_meta" {
                     return self.codex_header(line);
@@ -632,6 +655,8 @@ impl Projection {
         if !primary && !secondary {
             return Ok(());
         }
+        // A rejected or unkeyed primary must consume the current clock too.
+        let clock = primary.then(|| std::mem::take(&mut self.codex_clock));
         let Object(row) = serde_json::from_slice::<Object<Codex>>(line)?;
         let Some(Object(p)) = row.payload else {
             return Ok(());
@@ -690,15 +715,19 @@ impl Projection {
             .as_ref()
             .and_then(|r| r.model.as_deref())
             .and_then(model_label);
+        let identified_turn = reading
+            .as_ref()
+            .and_then(|r| r.turn_id.as_deref())
+            .is_some_and(valid_identifier);
         let (usage, token_usage) = reading.map_or((None, None), |r| (r.usage, r.token_usage));
-        let (generation_ms, first_ms) = if primary
+        let (generation_ms, first_ms, completed) = if primary
             && matches!(
                 row.kind.as_str(),
                 "token_usage_record" | "response.completed"
             ) {
             codex_timings(line)
         } else {
-            (None, None)
+            (None, None, false)
         };
         let key = identity_digest(Tool::Codex, &[id]);
         let content = previous.and_then(|pending| {
@@ -710,17 +739,41 @@ impl Projection {
         if let Some(sample) = content {
             self.content_links.bind(sample, key);
         }
+        let eligible = completed
+            && !matches!(
+                p.kind.as_deref(),
+                Some(
+                    "response.incomplete"
+                        | "response.failed"
+                        | "response.cancelled"
+                        | "response.canceled"
+                        | "incomplete"
+                        | "failed"
+                        | "cancelled"
+                        | "canceled"
+                        | "turn_aborted"
+                )
+            );
         let group = self.groups.entry(key).or_default();
         for (is_primary, present, meter) in
             [(true, primary, usage), (false, secondary, token_usage)]
         {
             if present {
                 let values = meter.and_then(|Object(m)| m.checked());
+                // A rejected response cannot be resurrected via another
+                // clock (direct, first token or visible text) or an archive.
+                let rejected = is_primary && !eligible;
                 group.merge(Group {
                     turn,
                     model,
                     model_name: model_name.clone(),
                     content,
+                    content_conflict: rejected,
+                    time_conflict: rejected,
+                    first_conflict: rejected,
+                    // A second primary inside this single file might replay
+                    // the same usage with a different request boundary.
+                    estimate_conflict: rejected || (is_primary && group.primary > 0),
                     generation_ms: if is_primary { generation_ms } else { None },
                     first_ms: if is_primary { first_ms } else { None },
                     values,
@@ -733,13 +786,26 @@ impl Projection {
                 });
             }
         }
+        if let Some(clock) = clock
+            && !secondary
+            && row.kind == "token_usage_record"
+            && eligible
+            && p.thread_id.is_some()
+            && p.session_id.is_some()
+            && self.session.is_some()
+            && model.is_some()
+            && identified_turn
+            && let (Some(at), Some(turn)) = (at_ms, turn)
+        {
+            self.codex_clock = clock.end_response(key, turn, at, group);
+        }
         Ok(())
     }
 }
 
-// Timing evidence must be on the response meter itself. task_complete
-// duration/TTFT belong to the whole turn and are never used here.
-fn codex_timings(line: &[u8]) -> (Option<u64>, Option<u64>) {
+// A task_complete clock belongs to the turn. Only response meters carry
+// direct response timings and eligibility flags for local estimates.
+fn codex_timings(line: &[u8]) -> (Option<u64>, Option<u64>, bool) {
     #[derive(Deserialize)]
     struct Envelope {
         payload: Object<Timing>,
@@ -748,14 +814,34 @@ fn codex_timings(line: &[u8]) -> (Option<u64>, Option<u64>) {
     struct Timing {
         generation_duration_ms: Option<Millis>,
         time_to_first_token_ms: Option<Millis>,
+        status: Option<serde_json::Value>,
+        failed: Option<bool>,
+        #[serde(alias = "canceled")]
+        cancelled: Option<bool>,
+        incomplete_details: Option<IgnoredAny>,
+        incomplete: Option<serde_json::Value>,
+        #[serde(alias = "is_warmup")]
+        warmup: Option<serde_json::Value>,
+        #[serde(alias = "resample", alias = "is_resample", alias = "is_resampled")]
+        resampled: Option<serde_json::Value>,
+        #[serde(alias = "num_resamples")]
+        resample_count: Option<serde_json::Value>,
     }
     let Ok(Object(row)) = serde_json::from_slice::<Object<Envelope>>(line) else {
-        return (None, None);
+        return (None, None, false);
     };
     let Object(timing) = row.payload;
     (
         timing.generation_duration_ms.and_then(Millis::value),
         timing.time_to_first_token_ms.and_then(Millis::value),
+        timing.status.is_none_or(|s| s == "completed")
+            && !timing.failed.unwrap_or(false)
+            && !timing.cancelled.unwrap_or(false)
+            && timing.incomplete_details.is_none()
+            && timing.incomplete.is_none_or(|v| v.as_bool() == Some(false))
+            && timing.warmup.is_none_or(|v| v.as_bool() == Some(false))
+            && timing.resampled.is_none_or(|v| v.as_bool() == Some(false))
+            && timing.resample_count.is_none_or(|v| v.as_u64() == Some(0)),
     )
 }
 
@@ -797,10 +883,12 @@ fn step_timings(line: &[u8]) -> (Option<u64>, Option<u64>) {
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Group {
     content: Option<codex_content::Sample>,
     content_conflict: bool,
+    estimate_ms: Option<u64>,
+    estimate_conflict: bool,
     fallback: model_links::Hint,
     role: Option<Role>,
     model_name: Option<String>,
@@ -824,6 +912,8 @@ impl Group {
     // Merge a single observation or an entire file with the same rules.
     // Never emit totals here. A later archive can invalidate an earlier key.
     fn merge(&mut self, other: Group) {
+        self.estimate_conflict |=
+            other.estimate_conflict || !agree(&mut self.estimate_ms, other.estimate_ms);
         self.content_conflict |= other.content_conflict || !agree(&mut self.content, other.content);
         self.fallback.merge(other.fallback);
         self.conflict |= other.conflict
@@ -894,6 +984,8 @@ impl Group {
                 first,
                 content,
                 single_response,
+                self.estimate_ms
+                    .filter(|_| !self.estimate_conflict && at.is_some() && date.is_some()),
             );
         }
         for (value, counter) in fields.into_iter().zip(&mut report.fields) {
@@ -911,6 +1003,7 @@ impl Group {
 
 /// A file-local, discardable projection. No raw line, label or file name
 /// survives push(). Memory scales with distinct keys, not with replay count.
+#[derive(Clone)]
 pub struct Stage {
     source: Source,
     require_header: bool,
@@ -918,7 +1011,48 @@ pub struct Stage {
     file: Projection,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Stage {
+    // Only a full, accepted projection is reusable. The candidate supplies
+    // the source on restore, never a log path or a self-declared source.
+    pub(crate) fn save_projection(&self, out: impl std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(out, &self.file)
+    }
+
+    pub(crate) fn restore_projection(source: Source, data: &[u8]) -> Option<Self> {
+        let file: Projection = serde_json::from_slice(data).ok()?;
+        if !file.full
+            || !match source {
+                Source::Codex => {
+                    file.owner.is_some_and(|o| Some(o.thread) == file.session)
+                        && file.node.is_none()
+                }
+                Source::Kimi => file.node.is_some() && file.owner.is_none(),
+                _ => false,
+            }
+        {
+            return None;
+        }
+        Some(Self {
+            source,
+            require_header: source == Source::Codex,
+            held: false,
+            file,
+        })
+    }
+}
+
+impl Stage {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn cache_weight(&self) -> usize {
+        let file = &self.file;
+        file.groups.len()
+            + file.children.len()
+            + file.errors.cache_weight()
+            + file.content_links.cache_weight()
+            + file.model_links.cache_weight()
+    }
+
     /// Feed complete lines, including the first Codex session_meta envelope.
     /// The caller handles partial tails and any per-line memory budget.
     pub fn push(&mut self, line: &[u8]) {
@@ -943,7 +1077,10 @@ impl Stage {
         };
         match accepted {
             Ok(()) => (),
-            Err(Reject::InvalidLine) => file.invalid = file.invalid.saturating_add(1),
+            Err(Reject::InvalidLine) => {
+                file.codex_clock = Default::default();
+                file.invalid = file.invalid.saturating_add(1);
+            }
             Err(Reject::Context) => self.held = true,
         }
     }
@@ -951,6 +1088,7 @@ impl Stage {
     /// Record a complete line the reader could not pass to the parser.
     pub fn invalid(&mut self) {
         self.file.codex_message = None;
+        self.file.codex_clock = Default::default();
         if self.held {
             return;
         }
@@ -1118,6 +1256,8 @@ impl History {
                 turns.observe(group);
             }
         }
+        // Join only after lineage resolution, receipt checks and replay
+        // deduplication.
         for (id, mut group) in self.groups {
             group.content = group.content.filter(|s| {
                 self.content_links.unique(*s, id)

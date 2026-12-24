@@ -17,6 +17,7 @@ export function AppBrand({ mode }: { mode?: string }) {
 
 // Original line icons share a baseline and inherit the current control color.
 const paths = {
+  desktop: "M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4M8 21h8",
   usage: "M3 13h4l3-8 4 14 3-9 2 3h2",
   overview: "M4 20V12h3v8zm6.5 0V4h3v16zm6.5 0V8h3v12z",
   sample: "M4 8h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM6 4h13a3 3 0 0 1 3 3v9M7 13l-2 2 2 2m3 0h4",

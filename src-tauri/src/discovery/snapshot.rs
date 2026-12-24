@@ -1,5 +1,6 @@
-//! One explicit foreground observation. No ledger, writing, subscriptions or path IPC.
+//! Foreground observations. Only the candidate opts in to the private projection cache.
 //! Full history and bounded diagnostics use separate scopes. Dates come from events.
+mod disk;
 mod history;
 use super::{Area, Candidate, Directory, MAX_ENTRIES, unix::enumerate_filtered};
 use crate::{
@@ -12,7 +13,8 @@ use crate::{
     usage_snapshot::{self, Counter},
 };
 use chrono::{DateTime, Days, NaiveDate, Utc};
-pub use history::{HistoryCoverage, read_history};
+pub use history::persisted::CandidateCache;
+pub use history::{HistoryCoverage, clear_history_cache, read_history};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -55,7 +57,7 @@ impl Client {
     }
 }
 
-#[derive(Serialize, Debug, Default)]
+#[derive(Serialize, Debug, Default, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub candidates: usize,
@@ -83,12 +85,12 @@ pub struct Coverage {
     pub model_rows: u32,
 }
 pub use crate::usage_breakdown::Measure;
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone, Deserialize)]
 pub struct Day {
     pub date: String,
     pub output: Measure,
 }
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub source: Client,
@@ -104,6 +106,40 @@ pub enum Error {
     Invalid,
     Cancelled,
     Unavailable,
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct Overview {
+    pub codex: Option<Snapshot>,
+    pub antigravity_app: Option<Snapshot>,
+    pub kimi: Option<Snapshot>,
+}
+
+/// One cancellable batch. Each source owns its horizon, deduplication and
+/// availability. Never replace a failed source with a stale partial result.
+pub fn read_overview(home: &Path, cancel: &AtomicBool) -> Result<Overview, Error> {
+    read_batch(cancel, |client| read_history(home, client, cancel).ok())
+}
+
+fn read_batch(
+    cancel: &AtomicBool,
+    read: impl Fn(Client) -> Option<Snapshot> + Sync,
+) -> Result<Overview, Error> {
+    check(cancel)?;
+    let results = std::thread::scope(|scope| {
+        let codex = std::thread::Builder::new().spawn_scoped(scope, || read(Client::Codex));
+        let kimi = std::thread::Builder::new().spawn_scoped(scope, || read(Client::Kimi));
+        let antigravity_app = read(Client::AntigravityApp);
+        let codex = codex.map_or_else(|_| read(Client::Codex), |t| t.join().unwrap_or(None));
+        let kimi = kimi.map_or_else(|_| read(Client::Kimi), |t| t.join().unwrap_or(None));
+        Overview {
+            codex,
+            antigravity_app,
+            kimi,
+        }
+    });
+    check(cancel)?;
+    Ok(results)
 }
 
 pub(super) fn past_rollout(name: &OsStr, cutoff: NaiveDate) -> bool {
@@ -382,7 +418,7 @@ mod tests {
         sync::atomic::AtomicUsize,
     };
 
-    pub(super) struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
         pub(super) fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -844,6 +880,10 @@ mod tests {
     fn cancelled_history_returns_no_partial_snapshot_for_any_client() {
         let home = Fixture::new();
         let stopped = AtomicBool::new(true);
+        assert_eq!(
+            read_overview(&home.0, &stopped).unwrap_err(),
+            Error::Cancelled
+        );
         for client in [
             Client::Kimi,
             Client::Codex,

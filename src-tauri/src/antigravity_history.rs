@@ -7,7 +7,7 @@ use crate::{
     kimi::valid_identifier,
     monitor::{Tool, identity_digest},
     sync::Source,
-    usage_breakdown::{Breakdown, model_label},
+    usage_breakdown::{Breakdown, app_model_label, model_label},
     usage_snapshot::{Counter, Millis},
 };
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -16,11 +16,13 @@ use std::collections::BTreeMap;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod app_timing;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use app_timing::Timings;
 
 type Key = [u8; 32];
 type Counts = [Option<u64>; 5];
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub files: u32,
     pub rejected_files: u32,
@@ -56,6 +58,7 @@ pub struct History {
     steps: Totals,
     responses: Totals,
 }
+#[derive(Clone)]
 pub struct Stage {
     source: Source,
     conversation: Option<String>,
@@ -66,14 +69,15 @@ pub struct Stage {
     responses: Totals,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Totals {
     rows: u32,
     missing: u32,
+    #[serde(with = "crate::usage_snapshot::keyed")]
     groups: BTreeMap<Key, Group>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Group {
     rows: u32,
     excluded: bool,
@@ -377,6 +381,24 @@ impl Context {
     }
 }
 
+// App planner steps omit the version on Helium. Their matching generation
+// metadata reports gemini-4-helium. Keep these aliases local to the planner.
+// Deduplication still compares the original identities, even for steps
+// which share the same public label.
+pub(crate) fn planner_model_label(tool: Tool, raw: &str) -> Option<String> {
+    if tool != Tool::AntigravityApp {
+        return model_label(raw);
+    }
+    app_model_label(match raw {
+        "gemini-helium" => "gemini-4-helium",
+        "gemini-helium-low" => "gemini-4-helium-low",
+        "gemini-helium-medium" => "gemini-4-helium-medium",
+        "gemini-helium-high" => "gemini-4-helium-high",
+        "gemini-helium-xhigh" => "gemini-4-helium-xhigh",
+        _ => raw,
+    })
+}
+
 fn native(tool: Tool, line: &[u8], expected: Option<&str>) -> Option<Group> {
     let Object(scope) = serde_json::from_slice::<Object<Context>>(line).ok()?;
     let session = scope.session(tool, expected)?;
@@ -387,7 +409,7 @@ fn native(tool: Tool, line: &[u8], expected: Option<&str>) -> Option<Group> {
     }
     let mut result = Group {
         model: Some(identity_digest(tool, &[&n.model])),
-        public_model: model_label(&n.model),
+        public_model: planner_model_label(tool, &n.model),
         session,
         instant: Some(instant),
         date: Some(date(instant)),
@@ -404,7 +426,66 @@ fn native(tool: Tool, line: &[u8], expected: Option<&str>) -> Option<Group> {
     Some(result)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Stage {
+    // No conversation ID or DB path is serialized. Error buckets require
+    // their own identity map because Report omits it on the display wire.
+    pub(crate) fn save_projection(&self, out: impl std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(
+            out,
+            &(
+                &self.version,
+                &self.report,
+                &self.report.errors,
+                &self.steps,
+                &self.responses,
+            ),
+        )
+    }
+
+    pub(crate) fn restore_projection(data: &[u8]) -> Option<Self> {
+        let (version, mut report, errors, steps, responses): (
+            Option<String>,
+            Box<Report>,
+            _,
+            Totals,
+            Totals,
+        ) = serde_json::from_slice(data).ok()?;
+        if version
+            .as_deref()
+            .is_some_and(|v| !antigravity_inspect::valid_version(v))
+        {
+            return None;
+        }
+        report.errors = errors;
+        Some(Self {
+            source: Source::AntigravityApp,
+            conversation: None,
+            version,
+            rejected: false,
+            report,
+            steps,
+            responses,
+        })
+    }
+}
+
+impl Stage {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn cache_weight(&self) -> usize {
+        self.steps.groups.len() + self.responses.groups.len() + self.report.errors.cache_weight()
+    }
+
+    // Keep the validated numeric client version: appended rows must agree
+    // with earlier declarations. Only fresh discovery supplies a conversation.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn projected(&self, fresh: Option<&mut Self>) -> Self {
+        Self {
+            conversation: fresh.and_then(|s| s.conversation.take()),
+            ..self.clone()
+        }
+    }
+
     pub fn rejected(&self) -> bool {
         self.rejected
     }

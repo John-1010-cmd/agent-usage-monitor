@@ -1,8 +1,14 @@
 //! Process-local macOS status item. Only anonymous, committed aggregates
-//! reach the menu. A refresh always restores the foreground window.
+//! reach the menu. Only navigation actions bring the window forward.
 use crate::{dashboard_ipc, window_lifecycle};
 use serde::Deserialize;
-use std::{cell::RefCell, ffi::CString, os::raw::c_char};
+use std::{
+    cell::RefCell,
+    ffi::CString,
+    os::raw::c_char,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tauri::{AppHandle, Manager};
 
 unsafe extern "C" {
@@ -13,6 +19,7 @@ unsafe extern "C" {
         detail: *const c_char,
         amount: *const c_char,
         exact: *const c_char,
+        estimate: *const c_char,
     );
     fn aum_status_remove();
 }
@@ -36,6 +43,7 @@ pub fn install(app: &AppHandle) {
 }
 
 pub fn remove() {
+    revoke_refresh();
     if ACTIVE.with(|slot| slot.take()).is_some() {
         // SAFETY: the callback is disconnected before AppKit releases the item.
         unsafe { aum_status_remove() };
@@ -54,27 +62,76 @@ const SETTINGS: &str = r#"(() => {
     if (main && !main.querySelector('dialog[open]')) main.querySelector('#stats-settings:enabled')?.click();
 })()"#;
 
-// Only the explicit refresh action can start a scan. Verify the actual
-// overview at dispatch time: single-source pages share stats-read.
-const REFRESH: &str = r#"(() => {
-    const until = performance.now() + 1500;
-    requestAnimationFrame(() => {
-        const main = document.querySelector('#local-stats');
-        if (!main || performance.now() > until) return;
-        main.querySelector('#stats-preferences[open]')?.close();
-        const home = main.querySelector('#stats-home:enabled');
-        if (!home || main.querySelector('dialog[open]')) return;
-        home.click();
-        requestAnimationFrame(() => {
-            if (performance.now() > until || !main.isConnected || document.hidden
-                || main.querySelector('dialog[open], #stats-cancel')
-                || home.getAttribute('aria-current') !== 'page'
-                || main.querySelector('#stats-client')?.value !== 'overview'
-                || !main.querySelector('#stats-overview')) return;
-            main.querySelector('#stats-read:enabled')?.click();
-        });
-    });
-})()"#;
+// The local page cannot opt into hidden reads by itself. A menu click
+// grants exactly one short-lived batch, never a general visibility bypass.
+// The AppKit callback and the IPC handler run on different threads.
+#[derive(Default)]
+struct RefreshGate {
+    sequence: u32,
+    pending: Option<(u32, Instant)>,
+}
+
+impl RefreshGate {
+    fn issue(&mut self, now: Instant) -> Option<u32> {
+        if self.pending.is_some_and(|(_, until)| now < until) {
+            return None;
+        }
+        self.sequence = self.sequence.wrapping_add(1).max(1);
+        self.pending = Some((self.sequence, now + Duration::from_secs(10)));
+        Some(self.sequence)
+    }
+
+    fn claim(&mut self, ticket: u32, now: Instant) -> bool {
+        self.pending
+            .take_if(|(id, _)| *id == ticket)
+            .is_some_and(|(_, until)| now < until)
+    }
+}
+
+static REFRESH: Mutex<RefreshGate> = Mutex::new(RefreshGate {
+    sequence: 0,
+    pending: None,
+});
+
+pub(crate) fn claim_refresh(ticket: u32) -> bool {
+    REFRESH
+        .lock()
+        .is_ok_and(|mut gate| gate.claim(ticket, Instant::now()))
+}
+
+pub(crate) fn revoke_refresh() {
+    if let Ok(mut gate) = REFRESH.lock() {
+        gate.pending = None;
+    }
+}
+
+fn refresh(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(ticket) = REFRESH
+        .lock()
+        .ok()
+        .and_then(|mut gate| gate.issue(Instant::now()))
+    else {
+        return;
+    };
+    // WKWebView pauses animation frames when hidden. Dispatch directly,
+    // synchronously acknowledging only an attached, idle dashboard.
+    let script = format!(
+        "!document.dispatchEvent(new CustomEvent('aum-menu-refresh', {{detail:{ticket}, cancelable:true}}))"
+    );
+    if window
+        .eval_with_callback(script, move |ack| {
+            if ack != "true" {
+                claim_refresh(ticket);
+            }
+        })
+        .is_err()
+    {
+        claim_refresh(ticket);
+    }
+}
 
 extern "C" fn selected(action: i32) {
     // No Rust panic may unwind across an AppKit target/action callback.
@@ -84,25 +141,24 @@ extern "C" fn selected(action: i32) {
         };
         match action {
             1 => window_lifecycle::restore(&app),
-            2 | 3 | 6 => {
+            2 | 3 => {
                 window_lifecycle::restore(&app);
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.eval(match action {
-                        2 => OVERVIEW,
-                        3 => SETTINGS,
-                        _ => REFRESH,
-                    });
+                    let _ = window.eval(if action == 2 { OVERVIEW } else { SETTINGS });
                 }
             }
+            6 => refresh(&app),
             4 => {
+                revoke_refresh();
                 // Invalidate both the JS batch and the active native read.
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.eval("document.getElementById('stats-cancel')?.click()");
+                    let _ = window.eval("document.dispatchEvent(new Event('aum-menu-cancel'))");
                 }
-                dashboard_ipc::cancel_foreground(&app);
+                dashboard_ipc::cancel_all_reads(&app);
             }
             5 => {
-                dashboard_ipc::cancel_foreground(&app);
+                revoke_refresh();
+                dashboard_ipc::cancel_all_reads(&app);
                 app.exit(0);
             }
             _ => (),
@@ -185,7 +241,7 @@ fn title(busy: bool, sources: u8, output: Option<&str>) -> Option<MenuTitle> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TextTiming {
+struct CodexTiming {
     speed: String,
     timed: u64,
     records: u64,
@@ -200,7 +256,20 @@ pub(crate) struct MenuDetail {
     timed: u64,
     records: u64,
     minute: u16,
-    content: Option<TextTiming>,
+    content: Option<CodexTiming>,
+    estimate: Option<CodexTiming>,
+}
+
+impl CodexTiming {
+    fn text(&self) -> Option<String> {
+        let n = self.speed.parse::<u128>().ok()?;
+        let value = if n == 0 {
+            "<0.1".to_owned()
+        } else {
+            format!("{}.{}", n / 10, n % 10)
+        };
+        Some(format!("{value} tok/s（{}/{}）", self.timed, self.records))
+    }
 }
 
 impl MenuDetail {
@@ -220,15 +289,28 @@ impl MenuDetail {
             && self.records <= 3 * u64::from(u32::MAX)
             && valid_number(&self.cost, self.priced)
             && valid_number(&self.speed, self.timed)
-            && self.content.as_ref().is_none_or(|t| {
-                t.records <= self.records
-                    && t.timed <= t.records
-                    && t.timed > 0
-                    && t.speed.len() <= 39
-                    && t.speed
-                        .parse::<u128>()
-                        .is_ok_and(|n| n.to_string() == t.speed)
-            })
+            && self
+                .content
+                .as_ref()
+                .zip(self.estimate.as_ref())
+                .is_none_or(|(a, b)| a.records == b.records)
+            && [self.content.as_ref(), self.estimate.as_ref()]
+                .into_iter()
+                .flatten()
+                .all(|t| {
+                    t.records <= self.records
+                        && t.timed <= t.records
+                        && t.timed > 0
+                        && t.speed.len() <= 39
+                        && t.speed
+                            .parse::<u128>()
+                            .is_ok_and(|n| n.to_string() == t.speed)
+                })
+    }
+
+    fn estimate_text(&self) -> Option<String> {
+        let timing = self.estimate.as_ref()?;
+        Some(format!("Codex 响应估算 {}", timing.text()?))
     }
 
     fn text(&self) -> String {
@@ -255,23 +337,13 @@ impl MenuDetail {
                 String::new()
             }
         };
-        let mut speeds = if self.content.is_some() && self.timed == 0 {
+        let mut speeds = if (self.content.is_some() || self.estimate.is_some()) && self.timed == 0 {
             String::new()
         } else {
             format!(" · 平均生成 {speed}{}", coverage(self.timed))
         };
-        if let Some(ref text) = self.content
-            && let Ok(n) = text.speed.parse::<u128>()
-        {
-            let value = if n == 0 {
-                "<0.1".to_owned()
-            } else {
-                format!("{}.{}", n / 10, n % 10)
-            };
-            speeds.push_str(&format!(
-                " · Codex 正文 {value} tok/s（{}/{}）",
-                text.timed, text.records
-            ));
+        if let Some(text) = self.content.as_ref().and_then(CodexTiming::text) {
+            speeds.push_str(&format!(" · Codex 正文 {text}"));
         }
         format!(
             "参考费用 {cost}{}{speeds} · {:02}:{:02} UTC+8",
@@ -299,9 +371,11 @@ pub fn summary(
     ) else {
         return false;
     };
-    let line = detail
-        .filter(|d| output.is_some() && d.valid(sources))
-        .and_then(|d| CString::new(d.text()).ok());
+    let detail = detail.filter(|d| output.is_some() && d.valid(sources));
+    let line = detail.and_then(|d| CString::new(d.text()).ok());
+    let estimate = detail
+        .and_then(MenuDetail::estimate_text)
+        .and_then(|s| CString::new(s).ok());
     app.run_on_main_thread(move || {
         // SAFETY: AppKit copies this validated title synchronously. No pointers
         // into the IPC input survive this call, even if the menu has gone away.
@@ -312,6 +386,7 @@ pub fn summary(
                 line.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
                 amount.as_ptr(),
                 exact.as_ptr(),
+                estimate.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             )
         };
     })
@@ -320,10 +395,7 @@ pub fn summary(
 
 #[cfg(debug_assertions)]
 pub fn verify_synthetic_summary(view: &tauri::Webview, phase: &str) -> bool {
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
+    use std::sync::mpsc;
     if phase == "stats-menu-close" {
         // Ask the real CloseRequested handler to hide the window. Calling
         // hide directly here would miss a regression that destroys the view.
@@ -347,12 +419,25 @@ pub fn verify_synthetic_summary(view: &tauri::Webview, phase: &str) -> bool {
         return false;
     }
     if phase == "stats-menu-refresh" {
-        // Use the AppKit item's real action. The next phase verifies that
-        // the cleared single-source view was repopulated as an overview.
-        return view.run_on_main_thread(|| selected(6)).is_ok();
+        // Exercise the Objective-C action as well as Rust. While waiting for
+        // the aggregate, don't wake WebKit with any driver-side JS probes.
+        let (tx, rx) = mpsc::channel();
+        if view
+            .run_on_main_thread(move || {
+                unsafe extern "C" {
+                    fn aum_status_refresh() -> bool;
+                }
+                // SAFETY: the debug-only action is confined to AppKit's main thread.
+                let _ = tx.send(unsafe { aum_status_refresh() });
+            })
+            .is_err()
+            || !matches!(rx.recv_timeout(Duration::from_secs(1)), Ok(true))
+        {
+            return false;
+        }
     }
     let (sources, amount) = match phase {
-        "stats-menu-visible" => (3, Some("20320")),
+        "stats-menu-visible" | "stats-menu-refresh" => (3, Some("20320")),
         "stats-menu-hidden" => (3, None),
         "stats-menu-cleared" => (0, None),
         _ => return false,
@@ -361,8 +446,14 @@ pub fn verify_synthetic_summary(view: &tauri::Webview, phase: &str) -> bool {
         return false;
     };
     let has_detail = amount.is_some();
-    let end = Instant::now() + Duration::from_secs(3);
+    let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end {
+        if phase == "stats-menu-refresh"
+            && (view.window().is_visible().unwrap_or(true)
+                || view.window().is_focused().unwrap_or(true))
+        {
+            return false;
+        }
         let (tx, rx) = mpsc::channel();
         let Ok(text) = CString::new(title.summary.as_str()) else {
             return false;
@@ -393,6 +484,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_one_menu_batch_per_click_and_no_delayed_replay() {
+        let now = Instant::now();
+        let mut gate = RefreshGate::default();
+        assert!(!gate.claim(1, now));
+        let ticket = gate.issue(now).unwrap();
+        assert!(gate.issue(now).is_none());
+        assert!(!gate.claim(0, now));
+        assert!(gate.claim(ticket, now));
+        assert!(!gate.claim(ticket, now));
+        let old = gate.issue(now).unwrap();
+        let later = now + Duration::from_secs(11);
+        assert!(!gate.claim(old, later));
+        let current = gate.issue(later).unwrap();
+        assert!(!gate.claim(old, later));
+        assert!(gate.claim(current, later));
+    }
+
+    #[test]
+    fn estimate_speed_has_a_separate_validated_codex_line() {
+        let mut detail = MenuDetail {
+            cost: None,
+            speed: None,
+            priced: 0,
+            timed: 0,
+            records: 5,
+            minute: 30,
+            content: Some(CodexTiming {
+                speed: "1200".into(),
+                timed: 1,
+                records: 3,
+            }),
+            estimate: Some(CodexTiming {
+                speed: "2357".into(),
+                timed: 2,
+                records: 3,
+            }),
+        };
+        assert!(detail.valid(3));
+        assert_eq!(
+            detail.estimate_text().as_deref(),
+            Some("Codex 响应估算 235.7 tok/s（2/3）")
+        );
+        assert_eq!(
+            detail.text(),
+            "参考费用 —（0/5） · Codex 正文 120.0 tok/s（1/3） · 00:30 UTC+8"
+        );
+        detail.estimate.as_mut().unwrap().timed = 4;
+        assert!(!detail.valid(3));
+    }
+
+    #[test]
     fn detail_shows_partial_coverage_rounding_unknown_and_privacy_safe_time() {
         let mut d = MenuDetail {
             cost: Some("4999999999".into()),
@@ -402,6 +544,7 @@ mod tests {
             records: 5,
             minute: 603,
             content: None,
+            estimate: None,
         };
         assert!(d.valid(3));
         assert!(!d.valid(4));

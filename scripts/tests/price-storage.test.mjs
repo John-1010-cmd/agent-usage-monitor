@@ -67,7 +67,7 @@ test("只接收公开型号及规范微美元，整份拒绝损坏或重复的�
   for (const bad of [undefined, null, {}, { ...saved, version: 1 }, { ...saved, revision: "X".repeat(64) },
     { ...saved, revision: null }, { ...saved, entries: [] }, { ...saved, entries: [entry, entry] },
     ...[{ scope: "wrong" }, { model: "private-alias" }, { model: "requested-" + astra },
-      { model: "gpt-6.3-family" }, { model: "gpt-6.3-secret" }, { path: "PRIVATE" },
+      { model: "gpt-6.3-family" }, { model: "gpt-6.3-secret" }, { model: "claude-opus-5-5-high-private" }, { path: "PRIVATE" },
       { rates: { ...rates, extra: "PRIVATE" } }, { rates: { ...rates, cache: -1 } },
       ...["", "-1", "1.5", "1e3", " 1", "01", "1000000000000000000", 1, null].map(input => ({ rates: { ...rates, input } })),
     ].map(change => ({ ...saved, entries: [entry, { ...entry, scope: "kimi", ...change }] })),

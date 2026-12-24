@@ -3,13 +3,21 @@
 <a id="three-sources"></a>
 ## 当前候选版 · 三来源与菜单显示
 
-- [模型筛选](../../src/features/dashboard/stats-summary.ts)使用型号作为选项键。统计与计价按来源分别处理，换源及重读后清除已失效的选择。[请求明细](../../src/features/dashboard/RequestEvents.tsx)的速度、首字和无计时筛选仅作用于当前明细，相同记录有响应和正文计时时只计一次可测速。
+- [界面材质](../../src/features/dashboard/glass.css)统一应用内的浅色与深色玻璃面板、侧栏、工具栏和弹窗。减少透明度或增强对比度时回退到实色。系统菜单沿用 AppKit。仪表盘的 Token 构成条仅在分项齐全且与总量相符时显示，缓存命中按全部输入加权。
+- [用量流向](../../src/features/dashboard/UsageFlow.tsx)按本机、统计来源和模型呈现，窄窗保留后两列。每个来源保留独立连线，型号按规范 ID 归组，前四以外的模型在超过五组时合并展示。可切换 Token 与参考费用，点按来源或型号筛选，再次点按取消。保留单日小时趋势、跨日趋势与逐日明细，移除热图与逐时表格。
+- [Antigravity App 原生步骤](../../src-tauri/src/antigravity_history.rs)识别 Gemini 4 Helium 的无版本别名，保留原始去重依据和档位。Claude Opus 5.5 仅接受该客户端明确报告的 Medium 和 High，使用用户提供的 Powertools 参考价，保留自定义覆盖与停用选项。未核实的后缀不套用基础型号价格，计时仍需独立核对各项证据。
+
+- [模型筛选](../../src/features/dashboard/stats-summary.ts)使用型号作为选项键。概览和单来源的筛选菜单、模型用量表均将 Codex Auto Review 放在末尾，其他行按 Token 总量排列。点按模型名称可查看分项和计时依据。统计与计价按来源分别处理，换源及重读后清除已失效的选择。[请求明细](../../src/features/dashboard/RequestEvents.tsx)按时间排列，速度、首字和无计时筛选仅作用于当前明细，相同记录有响应和正文计时时只计一次可测速。
 - 窗口标题沿用配置中的 Agent Usage Monitor。多来源明细按当前日期、型号与搜索条件单列 Codex 的可测速数与首字计时数。已核对同轮有多次响应且缺少单次速度时，只传递布尔标记并显示「同轮多响应」，不传递轮次标识或分摊耗时。正文速度的汇总标明仅能计入汇总的样本数。
 - 应用和侧边栏共用 [P3 深海青原稿](../../src-tauri/icons/source/p3-deep-sea.png)。在 macOS 上从仓库根目录执行 `swift scripts/render-app-icon.swift` 生成七种尺寸，追加 `--check` 可只读核对。打包时校验七个 PNG 并写入十种标准与 Retina 规格。[菜单栏](../../src-tauri/src/macos_status.m)使用单色像素模板，随系统调整对比度。
 - [来源图标](../../src-tauri/src/macos_source_icons.m)只读固定应用包，校验包标识和图标文件名。Codex 优先显示 ChatGPT 通用图标，Antigravity App 和 Kimi Code 使用各自的应用图标。无参数接口仅向本机候选主窗口返回重绘后的 64 像素 PNG，不暴露文件路径，不随包分发客户端图标。侧边栏、来源列表、单来源欢迎页、模型用量和请求明细共享一次加载的结果，未取得图标时保留来源名称。
 
-- [本机统计](../../src/features/dashboard/LocalStats.tsx)的概览只读取 Kimi Code、Codex 和 Antigravity App。概览和单来源均读取全部历史，默认显示今日用量（按 UTC+8 的读取日期计算）。更换日期只筛选已有结果。
-- 取消 Antigravity IDE、合成样例、合成导入预览和抽样入口。[统计设置](../../src/features/dashboard/LocalSettings.tsx)只保留前台自动刷新和菜单显示开关。
+- [本机统计](../../src/features/dashboard/LocalStats.tsx)每次启动在主窗口首次可见时自动读取 Codex、Antigravity App 和 Kimi Code 的全部历史，默认显示今日用量（按 UTC+8 的读取日期计算）。更换日期、切换来源或恢复窗口复用已有结果。启动时若已从菜单读取，显示窗口时不重复读取。
+- 自动刷新概览默认开启。完成读取后，概览在前台并获得焦点且无应用对话框时，每分钟刷新一次。取消读取、读取失败或清空结果后关闭。仅在用户从菜单手动刷新时允许隐藏窗口读取，未开启后台采集。设置仅在本次运行有效。
+- 取消 Antigravity IDE、合成样例、合成导入预览和抽样入口。[统计设置](../../src/features/dashboard/LocalSettings.tsx)只含前台自动刷新和菜单显示。已移除需要逐任务运行命令的终端接入。已采用[本地日志响应估算](../design/codex-speed-research.md#response-estimate)，按来源分别显示速度与计时覆盖。
+- [全部来源](../../src-tauri/src/discovery/snapshot.rs)通过一次请求并行读取三个来源，Codex 文件按设备能力最多并发三份，按发现顺序对账。每次刷新重新枚举并核验文件身份。启动时先展示标有时间的上次统计，再按来源更新，最新结果以全部读取完成后的回包为准。预览不写入菜单，也不参与两次读取的差异比较。
+- [本机缓存](../../src-tauri/src/discovery/snapshot/history/persisted.rs)仅由候选应用启用。目录为 `~/Library/Caches/io.github.john1010cmd.agentusagemonitor.candidate/History/`。每个来源最多保存 24 MiB 载荷，包含上次统计、筛选过的公开型号、计量与计时、文件与去重标识摘要，以及恢复解析所需的状态。不保存日志路径、明文会话 ID、对话、代码或凭证。该目录限当前用户访问，校验和用于识别内容损坏，缓存没有额外加密。「清空结果」同时清除内存和磁盘缓存，保留源日志与自定义价格。
+- [增量解析](../../src-tauri/src/discovery/snapshot/history/cache.rs)复用未变化的逐文件结果。若同一文件增长且原末行完整，先重新读取旧前缀校验摘要，再解析新增行。原末行不完整、截断、改写、文件被替换或缓存未命中时重新解析该文件。每次仍按当前文件集重新处理归档、子代理与分叉去重。Antigravity App 另外核验计时库及 WAL。缓存容量、缺失或写入失败不限制全历史统计。
 - [原生菜单](../../src-tauri/src/candidate_menu.rs)按概览规则显示万、亿，保留精确数值供悬停及辅助技术读取。关闭数字时一并清除提示。
 
 见[验收结果](standalone-usage-acceptance.md#three-sources)。下文四来源、抽样和合成入口描述保留为早期实现记录。
@@ -31,7 +39,7 @@
 2. [请求异常](../../src-tauri/src/history_errors.rs)在文件归属、重放和身份检查后输出四类计数。无可靠归属的普通错误文本不参与。匿名命令行去掉错误分组、明细和模型。
 3. [全量分组](../../src-tauri/src/usage_breakdown.rs)按 UTC+8 小时、单次输入是否超过 272,000、字段组合区分，汇总不受最近请求上限影响。[前端](../../src/lib/local-stats.ts)对账字段覆盖和总数，再供[小时趋势和异常](../../src/features/dashboard/ActivityDetails.tsx)使用。
 4. [价格表](../../src/features/dashboard/reference-prices.ts)内置 18 种 GPT 型号和所给 Gemini 对照价。GPT 参考 [OpenAI 标准价](https://developers.openai.com/api/docs/pricing)和[模型定价页](https://developers.openai.com/api/docs/models/gpt-6.2-astra)。按准确型号和单次档位计费，以万亿分之一美元累计。调价同步刷新概览、各来源、请求和菜单，不触发重新读取或持久化。
-5. [菜单](../../src-tauri/src/candidate_menu.rs)的刷新动作只从前台概览启动全量读取。设置中的每分钟刷新默认关闭，失焦和对话框期间不会开始新读取。隐藏数字时不发送费用、速度及覆盖数据。
+5. [菜单](../../src-tauri/src/candidate_menu.rs)的「刷新今日用量」签发一次性、十秒内有效的读取许可。允许在主窗口隐藏时执行该批次，保留当前来源、筛选与编辑草稿。隐藏数字时不发送费用、速度及覆盖数据。前台刷新默认值见[当前候选版](#three-sources)。
 
 复验使用下文项目私有离线工具链和[隔离窗口](../../scripts/smoke-local-stats.py)。仅合成目录触发菜单操作，不更改个人数据、系统设置和真实采集状态。详见[本轮验收](standalone-usage-acceptance.md#model-performance)。
 

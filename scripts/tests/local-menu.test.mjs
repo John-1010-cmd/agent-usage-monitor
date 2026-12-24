@@ -84,3 +84,38 @@ test('仅本机窗口同步固定字段，重排和拒绝不会让旧统计复�
     { command: 'read_dashboard', query: 'localMenu', busy: false, sources: 0, output: null },
   ]);
 });
+
+test('Codex 只合并今日响应估算，与正文和通用速度的分子分母独立', () => {
+  const codex = reading('500');
+  const [old, today] = codex.snapshot.history.breakdown;
+  old.estimate = { timed: 1, tokens: '400', ms: '2000' };
+  today.estimate = { timed: 1, tokens: '500', ms: '2000' };
+  today.content = { timed: 1, tokens: '120', ms: '2000' };
+  codex.snapshot.history.breakdown.push(
+    { ...today, content: undefined, estimate: { timed: 1, tokens: '100', ms: '1000' } },
+    { ...today, content: undefined, estimate: undefined },
+  );
+  const kimi = reading('500', 'all', 'kimi');
+  Object.assign(kimi.snapshot.history.breakdown[1], {
+    timed: 1, timedOutput: '500', generationMs: '4000', estimate: today.estimate,
+  });
+  const { detail } = menuTotals({ codex, kimi }, [], true, new Map());
+  assert.deepEqual(detail.estimate, { timed: 2, records: 3, speed: '2000' });
+  assert.deepEqual(detail.content, { timed: 1, records: 3, speed: '600' });
+  assert.equal(detail.speed, '1250');
+  assert.equal(menuTotals({ codex, kimi }, ['codex'], true, new Map()).detail.estimate, undefined);
+  assert.deepEqual(menuTotals({ codex, kimi }, [], false, new Map()), { sources: 2, output: null });
+});
+
+test('响应估算菜单仅传汇总速度和覆盖数，隐藏后不传详细指标', async t => {
+  t.after(() => { delete globalThis.window; });
+  const calls = [];
+  globalThis.window = { location: { protocol: 'tauri:', host: 'localhost' },
+    __TAURI__: { core: { invoke: async (_command, { request }) => { calls.push(request); } } } };
+  const detail = { cost: null, speed: null, priced: 0, timed: 0, records: 3, minute: 123,
+    estimate: { speed: '2000', records: 3, timed: 2, firstMs: '987', raw: 'PRIVATE' } };
+  await updateMenu(false, 1, '320', detail);
+  await updateMenu(false, 1, null, detail);
+  assert.deepEqual(calls[0].detail.estimate, { speed: '2000', records: 3, timed: 2 });
+  assert.ok(!Object.hasOwn(calls[1], 'detail'));
+});

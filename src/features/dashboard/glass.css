@@ -1,0 +1,214 @@
+/* Keep the document and nested scroll regions usable with gestures and keys. */
+:root:has(#local-stats), #local-stats * {
+  scrollbar-width: none;
+}
+:root:has(#local-stats)::-webkit-scrollbar,
+body:has(#local-stats)::-webkit-scrollbar,
+#local-stats *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* A single light field behind the local window. The web view stays opaque
+   to other apps. Only layers that can move over content need live blur. */
+#local-stats {
+  --canvas: #eaf0f5;
+  --ink: #14212f;
+  --muted: #4d6071;
+  --accent: #006588;
+  --action: #006b95;
+  --accent-wash: #0077a212;
+  --focus: #0078ac;
+  --green: #147251;
+  --violet: #7048b3;
+  --separator: #163e591c;
+  --line: var(--separator);
+  --control: #ffffffad;
+  --quiet: #183c5510;
+  --depth: inset 0 1px #ffffffa8, 0 1px 2px #1539510a;
+  --glass-panel: #ffffff96;
+  --glass-node: #ffffffb8;
+  --glass-stroke: #17415b1a;
+  --glass-shadow: inset 0 1px #ffffffd9, 0 3px 14px #13324808;
+  --glass-blur: blur(22px) saturate(135%);
+  --glass-rail: #f2f8fc75;
+  --glass-bar: #edf4f9f4;
+  --glass-sheet: #f2f7fbfa;
+  --glass-current: #0082ad20;
+  --ambient:
+    radial-gradient(ellipse 58% 72% at 8% 10%, #70d7d94d, transparent 92%),
+    radial-gradient(ellipse 52% 80% at 100% 64%, #9ab8ff44, transparent 98%),
+    linear-gradient(145deg, #ffffff65, transparent 64%);
+  isolation: isolate;
+  color: var(--ink);
+  accent-color: var(--action);
+}
+
+@media (prefers-color-scheme: dark) {
+  #local-stats {
+    --canvas: #14181e;
+    --ink: #f2f6fb;
+    --muted: #b3c1ce;
+    --accent: #7bd5f3;
+    --action: #08709a;
+    --accent-wash: #72d7ff17;
+    --focus: #80dbff;
+    --green: #62dbae;
+    --violet: #c4a8ff;
+    --separator: #ebf6ff21;
+    --control: #f2faff12;
+    --quiet: #04090f36;
+    --depth: inset 0 1px #ffffff0a, 0 1px 2px #00000014;
+    --glass-panel: #e8f5ff0e;
+    --glass-node: #e5f3ff12;
+    --glass-stroke: #ebf7ff20;
+    --glass-shadow: inset 0 1px #ffffff08, 0 4px 14px #01071014;
+    --glass-rail: #adc7d70c;
+    --glass-bar: #191f26f6;
+    --glass-sheet: #232b34fa;
+    --glass-current: #56cdf02b;
+    --ambient:
+      radial-gradient(ellipse 60% 82% at 8% 10%, #117c8a47, transparent 90%),
+      radial-gradient(ellipse 55% 85% at 100% 60%, #4562af36, transparent 98%),
+      linear-gradient(145deg, #f2faff08, transparent 70%);
+  }
+}
+
+#local-stats::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--ambient), var(--canvas);
+}
+
+#local-stats #stats-overview { gap: .5rem; }
+#local-stats #overview-results { gap: .75rem; }
+#local-stats #overview-results > .stats-footnote:first-child { margin-bottom: -.25rem; }
+#local-stats .mac-sidebar:not([hidden]) {
+  background: var(--glass-rail);
+  border-color: var(--glass-stroke);
+}
+#local-stats .mac-beta { color: var(--accent); background: var(--glass-current); }
+#local-stats #mac-sidebar nav button {
+  border-radius: .6875rem;
+  font-weight: 500;
+}
+#local-stats #mac-sidebar nav button:enabled:not([aria-current]):hover { background: var(--accent-wash); }
+#local-stats #mac-sidebar nav button[aria-current="page"] {
+  color: var(--accent);
+  background: var(--glass-current);
+  box-shadow: var(--depth);
+  font-weight: 600;
+}
+
+/* Keep the toolbar itself free of filters and containing blocks so that
+   the settings and price dialogs can use the whole viewport. */
+@media (min-width: 56rem) and (min-height: 32rem) {
+  #local-stats { row-gap: .625rem; }
+  #local-stats .mac-toolbar:not(:has(details[open])) {
+    padding-block: .625rem;
+    background: transparent;
+    border-color: var(--glass-stroke);
+  }
+  #local-stats .mac-toolbar:not(:has(details[open]))::before {
+    content: "";
+    position: absolute;
+    inset: 0 calc(-1 * clamp(1rem, 2.2vw, 1.875rem));
+    pointer-events: none;
+    z-index: -1;
+    background: var(--glass-bar);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+}
+
+#local-stats :where(.mac-toggle, select, input:not([type="checkbox"]), #stats-clear, #stats-read, #stats-cancel),
+#local-stats :is(dialog, .overview-pager, .stats-pages) button {
+  border-radius: .625rem;
+}
+#local-stats :is(.mac-toggle, #stats-clear):enabled:hover {
+  background: var(--glass-current);
+  color: var(--accent);
+}
+#local-stats :is(#stats-read, #settings-done, #price-save, #price-persist, #price-confirm):enabled {
+  background: linear-gradient(#ffffff0d, transparent), var(--action);
+  box-shadow: inset 0 1px #ffffff30, 0 2px 5px #00375926;
+}
+#local-stats :is(.overview-filters, .event-tools, .overview-dates) :is(select, input),
+#local-stats #stats-client {
+  border-radius: 1rem;
+  padding-inline: .6875rem;
+}
+
+#local-stats :where(.stats-box, #stats-history-details) {
+  background-color: var(--glass-panel);
+  border: 1px solid var(--glass-stroke);
+  border-radius: 1rem;
+  box-shadow: var(--glass-shadow);
+}
+#local-stats #stats-history-details { padding-inline: 1rem; }
+#local-stats #stats-history-details[open] { padding-bottom: 1rem; }
+#local-stats :is(dialog, #stats-history-details) .stats-box {
+  background-color: var(--glass-node);
+  box-shadow: none;
+  border-radius: .8125rem;
+}
+#local-stats .overview-source { border-radius: .6875rem; }
+#local-stats tbody tr:focus-within { background-color: var(--accent-wash); }
+#local-stats .overview-scroll :focus-visible { outline-offset: -2px; }
+#local-stats .model-detail td { border-radius: .5rem; }
+
+#local-stats :is(dialog, .token-hint) {
+  background: var(--glass-sheet);
+  border-color: var(--glass-stroke);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+#local-stats dialog {
+  box-shadow: var(--glass-shadow), 0 18px 60px #010c1c38;
+  border-radius: 1.25rem;
+}
+#local-stats dialog::backdrop {
+  background: #07121f52;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+@media (min-height: 27rem) {
+  #local-stats #price-storage {
+    background: var(--glass-sheet);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  #local-stats {
+    --ambient: none;
+    --glass-panel: var(--surface);
+    --glass-node: var(--surface);
+    --glass-rail: var(--rail);
+    --glass-bar: var(--canvas);
+    --glass-sheet: var(--canvas);
+    --glass-blur: none;
+    --glass-shadow: none;
+    --control: var(--surface);
+    --quiet: var(--rail);
+    --accent-wash: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    --glass-current: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    --depth: none;
+  }
+  #local-stats dialog { box-shadow: none; }
+  #local-stats dialog::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  #local-stats {
+    --glass-stroke: var(--ink);
+    --separator: var(--ink);
+    --muted: var(--ink);
+  }
+  #local-stats #mac-sidebar nav button[aria-current="page"] { outline: 1px solid currentColor; }
+  #local-stats #mac-sidebar nav button[aria-current="page"]:focus-visible { outline: 3px solid var(--focus); }
+}

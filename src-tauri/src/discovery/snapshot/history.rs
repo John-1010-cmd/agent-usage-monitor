@@ -1,18 +1,21 @@
 //! A foreground pass over every discoverable log, with a fixed byte horizon
 //! per file. No ledger, tempfile, profile, cursor, log body or pathname output.
+mod cache;
+pub(super) mod persisted;
+
 use super::{
     Area, Candidate, Client, Counter, Coverage, Day, Directory, Error, Failure, Measure, Snapshot,
     Source, check, enumerate_filtered, open_generation, unchanged, usage_snapshot,
 };
 use crate::antigravity_history as ag;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{File, Metadata},
     io::{self, BufRead, BufReader, Read},
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{LazyLock, Mutex, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -21,7 +24,13 @@ use std::{
 const MAX_EVENT: usize = 16 * 1024 * 1024;
 const BLOCK: usize = 64 * 1024;
 
-#[derive(Serialize, Debug, Default)]
+static CACHE: LazyLock<cache::Cache> = LazyLock::new(Default::default);
+
+pub fn clear_history_cache() {
+    CACHE.clear();
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryCoverage {
     pub archive_files: usize,
@@ -179,6 +188,8 @@ struct FileStats {
     oversize: u32,
     bytes: u64,
     digest: Sha256,
+    #[cfg(test)]
+    resumed_at: u64,
 }
 
 // Don't buffer past a Codex header: an ineligible session ends at that LF.
@@ -203,9 +214,6 @@ fn primary_header(
                 stats.oversize = 1;
                 return Ok(None);
             }
-            if !usage_snapshot::known_history_header(&header) {
-                return Ok(None);
-            }
             stats.digest.update(&header);
             header.pop();
             if header.last() == Some(&b'\r') {
@@ -228,7 +236,7 @@ fn read_lines<R: BufRead>(
     cancel: &AtomicBool,
     stats: &mut FileStats,
 ) -> Result<(), Error> {
-    let mut line = Vec::with_capacity(4096);
+    let mut line = Vec::new();
     let mut too_long = false;
     loop {
         check(cancel)?;
@@ -239,20 +247,22 @@ fn read_lines<R: BufRead>(
         }
         stats.digest.update(block);
         stats.bytes += block.len() as u64;
-        for part in block.split_inclusive(|&b| b == b'\n') {
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', block) {
             check(cancel)?;
-            let complete = part.strip_suffix(b"\n");
-            let slice = complete.unwrap_or(part);
-            if !too_long {
-                too_long = line.len() + slice.len() > MAX_EVENT + 1;
+            let slice = &block[start..end];
+            start = end + 1;
+            // Most rows fit within a single block. Borrow them in place.
+            let raw = if line.is_empty() {
+                slice
+            } else {
+                too_long |= line.len() + slice.len() > MAX_EVENT + 1;
                 if !too_long {
                     line.extend_from_slice(slice);
                 }
-            }
-            if complete.is_none() {
-                continue;
-            }
-            let event = line.strip_suffix(b"\r").unwrap_or(&line);
+                &line
+            };
+            let event = raw.strip_suffix(b"\r").unwrap_or(raw);
             if too_long || event.len() > MAX_EVENT {
                 stage.push(None);
                 stats.oversize = stats.oversize.saturating_add(1);
@@ -260,14 +270,43 @@ fn read_lines<R: BufRead>(
                 stage.push(Some(event));
             }
             if stage.rejected() {
+                // Count through the rejected row, excluding any buffered
+                // suffix. A resumed scan may have different block boundaries.
+                stats.bytes -= (block.len() - start) as u64;
                 return Ok(());
             }
             too_long = false;
             line.clear();
         }
+        let rest = &block[start..];
+        too_long |= line.len() + rest.len() > MAX_EVENT + 1;
+        if !too_long {
+            line.extend_from_slice(rest);
+        }
         let len = block.len();
         reader.consume(len);
     }
+}
+
+// Hash a fixed number of bytes without decoding rows or retaining their text.
+// The caller has already validated any required Codex header before this read.
+fn hash_bytes(
+    file: &mut File,
+    bytes: u64,
+    digest: &mut Sha256,
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    let mut reader = file.take(bytes);
+    let mut buf = vec![0; BLOCK];
+    while reader.limit() > 0 {
+        check(cancel)?;
+        let n = reader.read(&mut buf).map_err(unavailable)?;
+        if n == 0 {
+            return Err(Error::Unavailable);
+        }
+        digest.update(&buf[..n]);
+    }
+    Ok(())
 }
 
 fn stable(
@@ -276,7 +315,7 @@ fn stable(
     stats: &FileStats,
     cancel: &AtomicBool,
 ) -> Result<bool, Error> {
-    let (file, after) = open_generation(item, true)?;
+    let (mut file, after) = open_generation(item, true)?;
     if unchanged(before, &after) {
         return Ok(true);
     }
@@ -286,18 +325,14 @@ fn stable(
         return Ok(false);
     }
     let mut digest = Sha256::new();
-    let mut reader = file.take(item.horizon);
-    let mut buf = vec![0; BLOCK];
-    while reader.limit() > 0 {
-        check(cancel)?;
-        let n = reader.read(&mut buf).map_err(unavailable)?;
-        if n == 0 {
-            return Ok(false);
-        }
-        digest.update(&buf[..n]);
-    }
+    hash_bytes(&mut file, item.horizon, &mut digest, cancel)?;
     let (_, last) = open_generation(item, true)?;
     Ok(unchanged(&after, &last) && digest.finalize() == stats.digest.clone().finalize())
+}
+
+enum Loaded {
+    Held,
+    Parsed(Option<cache::Version>),
 }
 
 fn load(
@@ -305,26 +340,94 @@ fn load(
     stage: &mut Pending,
     stats: &mut FileStats,
     cancel: &AtomicBool,
-) -> Result<bool, Error> {
+    previous: &cache::Entries,
+) -> Result<Loaded, Error> {
+    check(cancel)?;
     let (mut file, meta) = open_generation(item, true)?;
+    // A horizon that already became a prefix must never be cached as if it
+    // represented the entire, longer file.
+    let version =
+        (item.horizon == meta.len()).then(|| cache::Version::lookup(item, &meta, previous));
+    if version.as_ref().is_some_and(|v| v.restore(stage, stats)) {
+        // Coverage describes the validated input, including reused bytes.
+        stats.bytes = item.horizon;
+        return Ok(Loaded::Parsed(version));
+    }
     if item.area.source() == Source::Codex {
         let Some(header) = primary_header(&mut file, item.horizon, cancel, stats, MAX_EVENT)?
         else {
-            return Ok(false);
+            return Ok(Loaded::Held);
         };
+        // full_stage parses the owner and binds the session in one pass.
+        // Never construct the buffered reader until it has accepted the row.
         stage.push(Some(&header));
+        if stage.rejected() {
+            return Ok(Loaded::Held);
+        }
+    }
+    if let Some(version) = &version {
+        version.resume_append(&mut file, stage, stats, cancel)?;
     }
     let mut reader = BufReader::with_capacity(BLOCK, file.take(item.horizon - stats.bytes));
     read_lines(&mut reader, stage, cancel, stats)?;
     if !stage.rejected() && (stats.bytes != item.horizon || !stable(item, &meta, stats, cancel)?) {
         return Err(Error::Unavailable);
     }
-    Ok(true)
+    Ok(Loaded::Parsed(version))
+}
+
+struct Job<'a> {
+    item: &'a Candidate,
+    stage: Pending,
+    stats: FileStats,
+    result: Result<Loaded, Error>,
+}
+
+// Codex's first line requires an exact, unbuffered permission check. Overlap
+// independent files, keeping a bounded number of parser buffers and the
+// original discovery order for all cross-file reconciliation.
+fn load_batch(
+    jobs: &mut [Job<'_>],
+    workers: usize,
+    cancel: &AtomicBool,
+    previous: &cache::Entries,
+) {
+    let read = |job: &mut Job<'_>| {
+        job.result = load(job.item, &mut job.stage, &mut job.stats, cancel, previous);
+    };
+    if workers == 1 || jobs.len() < 2 {
+        jobs.iter_mut().for_each(read);
+        return;
+    }
+    // Only share the work iterator. Slow rollouts do not stall a fixed
+    // partition and a failed thread spawn leaves its jobs for the caller.
+    let count = workers.min(jobs.len());
+    let pending = Mutex::new(jobs.iter_mut());
+    let run = || loop {
+        let next = pending.lock().unwrap_or_else(|e| e.into_inner()).next();
+        let Some(job) = next else { break };
+        read(job);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..count {
+            let _ = std::thread::Builder::new().spawn_scoped(scope, run);
+        }
+        run();
+    });
 }
 
 /// All clients use a fixed native layout. The caller cannot supply a file
 /// pattern, arbitrary path, line count, sorting bias or date filter via IPC.
 pub fn read_history(home: &Path, client: Client, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    read_with_cache(home, client, cancel, &CACHE)
+}
+
+fn read_with_cache(
+    home: &Path,
+    client: Client,
+    cancel: &AtomicBool,
+    cache: &cache::Cache,
+) -> Result<Snapshot, Error> {
     check(cancel)?;
     if !home.is_absolute() {
         return Err(Error::Invalid);
@@ -341,6 +444,7 @@ pub fn read_history(home: &Path, client: Client, cancel: &AtomicBool) -> Result<
         history: None,
     };
     let (root, source, areas) = client.settings();
+    let mut scan = cache.begin(source);
     let root = home.join(root);
     let mut sweep = if source.is_antigravity() {
         Sweep::Antigravity(ag::History::new(source))
@@ -361,44 +465,60 @@ pub fn read_history(home: &Path, client: Client, cancel: &AtomicBool) -> Result<
     c.candidates = files.len();
     let mut bytes = 0u128;
     let mut oversized_headers = 0u32;
-    for item in &files {
+    let workers = if source == Source::Codex && files.len() >= 4 {
+        std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 3))
+    } else {
+        1
+    };
+    // Keep App DB images strictly sequential, even on high-core machines.
+    for batch in files.chunks(if workers == 1 { 1 } else { 96 }) {
         check(cancel)?;
-        history.scanned += 1;
-        if item.horizon == 0 {
-            c.held += 1;
-            continue;
-        }
-        let mut stage = sweep.stage(item)?;
-        let mut stats = FileStats::default();
-        let accepted = load(item, &mut stage, &mut stats, cancel);
-        bytes += u128::from(stats.bytes);
-        match accepted {
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(_) => {
-                c.changed += 1;
-                continue;
-            }
-            Ok(false) => {
+        let mut jobs = Vec::with_capacity(batch.len());
+        for item in batch {
+            history.scanned += 1;
+            if item.horizon == 0 {
                 c.held += 1;
-                c.partial = c.partial.saturating_add(u32::from(stats.tail));
-                oversized_headers = oversized_headers.saturating_add(stats.oversize);
                 continue;
             }
-            Ok(true) => {}
+            jobs.push(Job {
+                item,
+                stage: sweep.stage(item)?,
+                stats: FileStats::default(),
+                result: Ok(Loaded::Held),
+            });
         }
-        check(cancel)?;
-        if !stage.rejected() {
-            if item.area == Area::AntigravityApp
-                && let Pending::Antigravity(app) = &mut stage
-            {
-                app.attach_timing(home, cancel);
-                check(cancel)?;
+        load_batch(&mut jobs, workers, cancel, &scan.previous);
+        for Job {
+            item,
+            mut stage,
+            stats,
+            result: accepted,
+        } in jobs
+        {
+            bytes += u128::from(stats.bytes);
+            let version = match accepted {
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => {
+                    c.changed += 1;
+                    continue;
+                }
+                Ok(Loaded::Held) => {
+                    c.held += 1;
+                    c.partial = c.partial.saturating_add(u32::from(stats.tail));
+                    oversized_headers = oversized_headers.saturating_add(stats.oversize);
+                    continue;
+                }
+                Ok(Loaded::Parsed(version)) => version,
+            };
+            check(cancel)?;
+            if !stage.rejected() {
+                scan.retain(version, &mut stage, &stats, home, cancel)?;
+                history.archive_files += usize::from(item.area == Area::Archive);
+                history.oversize_lines = history.oversize_lines.saturating_add(stats.oversize);
+                c.partial = c.partial.saturating_add(u32::from(stats.tail));
             }
-            history.archive_files += usize::from(item.area == Area::Archive);
-            history.oversize_lines = history.oversize_lines.saturating_add(stats.oversize);
-            c.partial = c.partial.saturating_add(u32::from(stats.tail));
+            sweep.commit(stage)?;
         }
-        sweep.commit(stage)?;
     }
     check(cancel)?;
     history.bytes = bytes.to_string();
@@ -407,7 +527,7 @@ pub fn read_history(home: &Path, client: Client, cancel: &AtomicBool) -> Result<
     result.coverage.invalid = result.coverage.invalid.saturating_add(oversized_headers);
     result.coverage.lines = result.coverage.lines.saturating_add(oversized_headers);
     result.history = Some(history);
-    check(cancel)?;
+    scan.publish(cancel)?;
     Ok(result)
 }
 
@@ -470,7 +590,16 @@ fn growing_file_must_preserve_every_byte_up_to_the_original_horizon() {
     let history = usage_snapshot::History::new(Source::Kimi).unwrap();
     let mut pending = Pending::Standard(Box::new(history.stage()));
     let mut bytes = FileStats::default();
-    assert!(load(&candidate, &mut pending, &mut bytes, &cancel).unwrap());
+    assert!(matches!(
+        load(
+            &candidate,
+            &mut pending,
+            &mut bytes,
+            &cancel,
+            &cache::Entries::new()
+        ),
+        Ok(Loaded::Parsed(None))
+    ));
     assert_eq!(bytes.bytes, before.len());
     writer.rewind().unwrap();
     writer.write_all(b"[").unwrap();

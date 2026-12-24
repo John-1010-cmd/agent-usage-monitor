@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { Client } from "../../lib/local-stats";
 import type { Readings } from "./stats-summary";
 import type { PriceBook } from "./reference-prices";
@@ -17,14 +17,17 @@ type Options = {
   failed: Client[];
   menuVisible: boolean;
   setMenuVisible: (show: boolean) => void;
+  clearing: boolean;
+  clearResults: () => void;
 };
 
-export function LocalSettings({ prices, hideCost, auto, setAuto, busy, histories, failed, menuVisible, setMenuVisible }: Options) {
+export function LocalSettings({ prices, hideCost, auto, setAuto, busy, histories, failed, menuVisible, setMenuVisible,
+  clearing, clearResults }: Options) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const initialized = useRef(false);
   const { sources, output, detail } = useMemo(() => menuTotals(histories, failed, menuVisible, prices), [histories, failed, menuVisible, prices]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!initialized.current && !busy && !sources) return;
     initialized.current = true;
     updateMenu(busy, sources, output, detail && hideCost ? { ...detail, cost: null, priced: 0 } : detail);
@@ -52,13 +55,13 @@ export function LocalSettings({ prices, hideCost, auto, setAuto, busy, histories
     <dialog id="stats-preferences" ref={dialog} aria-labelledby="stats-preferences-title"
       onClose={() => trigger.current?.focus({ preventScroll: true })}>
       <h2 id="stats-preferences-title">统计设置</h2>
-      <p className="preferences-scope">概览读取全部历史，默认显示今日用量。</p>
+      <p className="preferences-scope">启动时自动读取全部来源的历史，默认显示今日用量。</p>
       <section className="stats-box" aria-label="刷新与显示">
         <div>
           <label htmlFor="settings-refresh">自动刷新概览</label>
           <input id="settings-refresh" type="checkbox" role="switch" checked={auto}
             aria-describedby="refresh-note" onChange={event => setAuto(event.target.checked)} />
-          <p id="refresh-note">手动读取后，概览在前台时每分钟刷新一次。取消、读取失败或清空结果后关闭。</p>
+          <p id="refresh-note">概览在前台时每分钟刷新一次。取消读取、读取失败或清空结果后关闭。</p>
         </div>
         <div>
           <label htmlFor="settings-counts">在菜单栏显示今日用量</label>
@@ -67,8 +70,10 @@ export function LocalSettings({ prices, hideCost, auto, setAuto, busy, histories
           <p id="menu-note">悬停查看精确 Token 数，点按查看生成速度和参考费用。以最近一次读取为准（UTC+8）。</p>
         </div>
       </section>
-      <p className="preferences-note"><Icon name="lock" />仅读取本机日志。退出后清空统计并重置这两项设置。</p>
+      <p className="preferences-note"><Icon name="lock" />统计缓存在本机，不保存对话。清空结果会移除缓存，保留原始日志和自定义价格。</p>
       <div className="preferences-actions">
+        <button type="button" id="settings-clear" disabled={busy || clearing} style={{ marginRight: "auto" }}
+          onClick={() => { dialog.current?.close(); clearResults(); }}>清空结果</button>
         <button type="button" id="settings-done" onClick={() => dialog.current?.close()}>完成</button>
       </div>
     </dialog>

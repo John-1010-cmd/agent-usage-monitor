@@ -1,4 +1,4 @@
-#overview-hourly .hourly-readout {
+#usage-charts .hourly-readout {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
@@ -7,14 +7,14 @@
   gap: .5rem 1rem;
   font-size: .8125rem;
 }
-#overview-hourly .hourly-readout strong { color: var(--accent); font-weight: 600; }
-#overview-hourly .overview-key { margin-top: 0; }
-#overview-hourly .overview-bars [data-active="true"] .overview-stack {
+#usage-charts .hourly-readout strong { color: var(--accent); font-weight: 600; }
+#usage-charts .overview-key { margin-top: 0; }
+#usage-charts .overview-bars [data-active="true"] .overview-stack {
   background-color: var(--accent-wash);
   border-bottom-color: var(--accent);
 }
-#overview-hourly .overview-bars time { white-space: nowrap; }
-#overview-hourly [data-active="true"] time { color: var(--accent); font-weight: 600; }
+#usage-charts .overview-bars time { white-space: nowrap; }
+#usage-charts [data-active="true"] time { color: var(--accent); font-weight: 600; }
 #overview-errors > summary { font-size: .90625rem; font-weight: 600; }
 #overview-errors > summary::marker { color: var(--muted); }
 #overview-errors > summary span {

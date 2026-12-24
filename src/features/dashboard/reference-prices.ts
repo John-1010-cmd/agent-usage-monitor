@@ -48,6 +48,12 @@ const gemini = new Map([
   ["hydrogen", units("1.5", "0.075", "7.5")],
   ["helium", units("1.5", "0.075", "7.5")],
 ]);
+// Only the two levels corroborated by the App are public model IDs.
+export const opus55Levels: ReadonlyMap<string, string> = new Map([
+  ["claude-opus-5-5-medium", "Medium"],
+  ["claude-opus-5-5-high", "High"],
+]);
+const opus55Rates = units("4", "0.2", "20", "5");
 
 // https://developers.openai.com/api/docs/pricing — standard API reference.
 // Only exact listed models have presets. Never price a family or an alias
@@ -83,6 +89,7 @@ export const priceModels = [...new Set([
   "kimi-k2-turbo-preview",
   ...Array.from(gemini.keys()).flatMap(name =>
     ["", "-low", "-medium", "-high", "-xhigh"].map(level => "gemini-4-" + name + level)),
+  ...opus55Levels.keys(),
 ])];
 
 export function exactModel(model: string | null): model is string {
@@ -109,6 +116,9 @@ export function priceFor(prices: PriceBook, scope: PriceScope, model: string | n
   const specific = overrideFor(prices, scope, model);
   const custom = specific === undefined ? overrideFor(prices, "all", model) : specific;
   if (custom !== undefined) return custom === null ? null : { base: custom, origin: "custom" };
+  if ((scope === "all" || scope === "antigravity_app") && opus55Levels.has(model)) {
+    return { base: opus55Rates, origin: "powertools" };
+  }
   if (scope === "all" || scope === "antigravity_app" || scope === "antigravity_ide") {
     const name = /^gemini-4-(neon|carbon|hydrogen|helium)(?:-(?:low|medium|high|xhigh))?$/u.exec(model)?.[1];
     const base = name && gemini.get(name);

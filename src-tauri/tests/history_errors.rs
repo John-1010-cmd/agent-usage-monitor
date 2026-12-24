@@ -115,6 +115,8 @@ fn planner_requires_request_scope_and_drops_conflicting_replays_and_rejected_fil
         event(1,"HTTP 429 private"), event(1,"HTTP 429 private"),
         event(2,"context canceled"), event(2,"HTTP 429"),
         event(3,"HTTP 429 Individual quota reached."),
+        json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"ERROR","step_index":7,
+            "created_at":"2026-02-01T01:00:00Z","model":"gemini-helium-medium","error":"HTTP 429"}),
         json!({"type":"GENERIC","source":"MODEL","status":"ERROR","step_index":4,"error":"HTTP 429"}),
         json!({"type":"PLANNER_RESPONSE","source":"TOOL","status":"ERROR","step_index":5,"error":"HTTP 429"}),
         json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"ERROR","conversationId":"private","step_index":6,"error":"HTTP 429"}),
@@ -126,6 +128,7 @@ fn planner_requires_request_scope_and_drops_conflicting_replays_and_rejected_fil
     assert_eq!(
         home.errors(Client::AntigravityApp),
         json!([
+            {"kind":"rate_limit","model":"gemini-4-helium-medium","date":"2026-02-01","records":1},
             {"kind":"quota","model":"gemini-4-neon-xhigh","date":"2026-02-01","records":1},
             {"kind":"rate_limit","model":"gemini-4-neon-xhigh","date":"2026-02-01","records":1},
         ])

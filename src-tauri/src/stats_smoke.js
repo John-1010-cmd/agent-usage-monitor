@@ -44,10 +44,19 @@
     const chart = find('#stats-result .stats-chart');
     if (phase.startsWith('layout-')) {
         const narrow = phase === 'layout-narrow';
+        const wide = phase.startsWith('layout-wide');
+        const models = find('#overview-models .overview-scroll');
+        if (narrow && visible(models)) {
+            if (models.tabIndex !== 0 || getComputedStyle(models).overflowX !== 'auto') return false;
+            models.scrollLeft = 16;
+            const moved = models.scrollLeft > 0;
+            models.scrollLeft = 0;
+            if (!moved) return false;
+        }
         return visible(read) && (!result || visible(chart))
             && find('#mac-sidebar').hidden === narrow && visible(find('#stats-client')) === narrow
-            && matchMedia('(prefers-color-scheme: dark)').matches === (phase === 'layout-dark')
-            && Math.abs(window.innerWidth - (narrow ? 440 : 960)) <= 2
+            && matchMedia('(prefers-color-scheme: dark)').matches === phase.endsWith('-dark')
+            && Math.abs(window.innerWidth - (narrow ? 440 : wide ? 1180 : 960)) <= 2
             && document.documentElement.scrollWidth <= window.innerWidth
             && root.scrollWidth <= root.clientWidth + 1
             && [...root.querySelectorAll('button')].filter(visible)
@@ -56,13 +65,14 @@
     if (phase === 'stats-empty') {
         const icon = find('.overview-intro .mac-app-icon');
         return !result && visible(read) && !read.disabled && !find('#overview-results')
+            && find('#settings-refresh')?.checked === false
             && (visible(find('#stats-greeting'))
                 ? sameIcon(find('.stats-welcome'), find('#stats-client').value)
                 : visible(icon) && icon.naturalWidth === 128 && icon.currentSrc === find('.mac-brand img')?.currentSrc
                     && clients.every(key => sameIcon(find('#overview-' + key), key)));
     }
     if (phase === 'stats-today') {
-        return find('#stats-period')?.value === 'today'
+        return visible(read) && find('#settings-refresh')?.checked && find('#stats-period')?.value === 'today'
           && hasClients('#overview-client', '')
           && root.querySelectorAll('#overview-model option[value="gpt-5.4-mini"]').length === 1
           && !/Kimi Code|Codex$|Antigravity App/.test(find('#overview-model').textContent)
@@ -80,17 +90,69 @@
           && find('#overview-models')?.textContent.includes('Gemini Neon (XHigh)')
           && find('#overview-models')?.textContent.includes('0.73 s')
           && find('#overview-speed')?.textContent === '100.0 tok/s'
-          && find('#overview-content')?.textContent.includes('60.0 tok/s')
+          && find('.speed-row[data-client="codex"]')?.textContent.includes('60.0 tok/s')
+          && !find('#overview-content, .token-scope, .model-notes, #mac-sidebar footer')
+          && !/总量覆盖|查看计时与费用说明|每个来源保留最近|只在本次窗口中保留统计|[⌃⌄]/.test(root.textContent)
           && find('#overview-cost')?.textContent === '$0.02'
-          && root.querySelectorAll('#overview-hourly li').length === 24
+          && visible(find('#usage-flow')) && !find('#chart-heat')
           && visible(find('#overview-errors'))
           && visible(find('#event-search'));
+    }
+    if (phase.startsWith('stats-chart-')) {
+        const name = phase.slice('stats-chart-'.length);
+        const control = find('#chart-' + name);
+        if (control?.getAttribute('aria-pressed') !== 'true') {
+            click(control);
+            return false;
+        }
+        if (name === 'flow') {
+            const graph = find('#usage-flow');
+            if (!visible(graph) || !visible(find('#flow-model-0')) || graph.scrollWidth > graph.clientWidth + 1) return false;
+            // Every visible path must end at the centre of a card, including
+            // when the window has insufficient space for the device column.
+            const node = find('.flow-device .flow-node');
+            const model = find('#flow-model-0');
+            if (visible(node) && !model.matches(':hover, :focus-visible, [aria-pressed=true]') &&
+                getComputedStyle(node).backgroundColor !== getComputedStyle(model).backgroundColor) return false;
+            const wires = [...graph.querySelectorAll('.flow-wires')].filter(visible);
+            return wires.length > 0 && wires.every(group => {
+                const ports = (lane, side) => [...lane.querySelectorAll('.flow-node')].map(node => {
+                    const r = node.getBoundingClientRect();
+                    return [r[side], r.top + r.height / 2];
+                });
+                const left = ports(group.previousElementSibling, 'right');
+                const right = ports(group.nextElementSibling, 'left');
+                const paths = [...group.querySelectorAll('path')];
+                return paths.length >= right.length && paths.every(path => {
+                    const matches = (point, cards) => {
+                        const p = point.matrixTransform(path.getScreenCTM());
+                        return cards.some(([x, y]) => Math.abs(p.x - x) < 2 && Math.abs(p.y - y) < 2);
+                    };
+                    return matches(path.getPointAtLength(0), left) && matches(path.getPointAtLength(path.getTotalLength()), right);
+                });
+            });
+        }
+        if (name === 'cost') return find('#usage-charts')?.textContent.includes('仅计已估价');
+        return visible(find('#overview-hourly .overview-bars')) && !find('#overview-hourly details')
+            && root.querySelectorAll('#overview-hourly li').length === 24;
+    }
+    if (phase === 'stats-graph-center') {
+        find('#usage-charts').scrollIntoView({block:'center', behavior:'instant'});
+        return visible(find('#flow-model-0'));
+    }
+    if (phase === 'stats-graph-top') {
+        window.scrollTo({top:0, behavior:'instant'});
+        return true;
     }
     if (phase === 'stats-models') {
         const ranking = find('#overview-models');
         if (!ranking?.textContent.includes('正文计时') || !ranking.textContent.includes('流式估算')) return false;
+        const hiddenBar = el => getComputedStyle(el).scrollbarWidth === 'none'
+            || getComputedStyle(el, '::-webkit-scrollbar').display === 'none';
+        const table = ranking.querySelector('.overview-scroll');
+        if (!hiddenBar(document.scrollingElement) || !hiddenBar(table) || table.scrollWidth > table.clientWidth + 1) return false;
         ranking.scrollIntoView({block:'center', behavior:'instant'});
-        return true;
+        return window.scrollY > 0;
     }
     if (phase === 'stats-events') {
         const table = find('.request-events .overview-scroll');
@@ -144,7 +206,7 @@
             return !visible(hint);
         }
     }
-    if (phase === 'stats-reloaded') return find('#stats-period')?.value === 'today'
+    if (phase === 'stats-reloaded') return find('#settings-refresh')?.checked && find('#stats-period')?.value === 'today'
         && find('#overview-results')?.dataset.sources === '3'
         && find('#overview-cost')?.textContent === '$0.07';
     if (phase === 'stats-price-open') return click(find('#price-manager-open'));
@@ -155,6 +217,7 @@
         && visible(find('#price-done'));
     if (phase === 'stats-price-pick') {
         const picker = find('#price-model');
+        if (!picker) return false;
         picker.value = 'gpt-5.4-mini';
         picker.dispatchEvent(new Event('change', { bubbles: true }));
         return true;
@@ -166,6 +229,10 @@
         input.dispatchEvent(new Event('input', { bubbles: true }));
         return true;
     }
+    if (phase === 'stats-price-draft') return visible(find('#price-manager[open]'))
+        && find('#price-output')?.value === '100' && !find('#price-save')?.disabled
+        && find('#stats-client')?.value === 'kimi' && find('#stats-result')?.dataset.client === 'kimi';
+    if (phase === 'stats-price-closed') return !find('#price-manager[open]') && visible(read);
     if (phase === 'stats-price-save') return click(find('#price-save'));
     if (phase === 'stats-price-persist') return click(find('#price-persist'));
     if (phase === 'stats-price-remove') return click(find('#price-remove'));
@@ -187,13 +254,15 @@
         const overview = find('#overview-results');
         return visible(overview) && overview.dataset.sources === '3'
             && hasClients('#overview-client', '')
-            && find('#overview-output')?.textContent === '3.32万'
-            && find('#overview-output .token-amount')?.dataset.exact === '33,157'
-            && find('#overview-generated')?.textContent.replace(/,/g,'') === '2130'
-            && visible(find('#overview-trend')) && visible(find('#overview-models'))
+            && find('#overview-output')?.textContent === '3.34万'
+            && find('#overview-output .token-amount')?.dataset.exact === '33,380'
+            && find('#overview-generated')?.textContent.replace(/,/g,'') === '2253'
+            && visible(find('#overview-trend .stats-daily')) && visible(find('#overview-models'))
+            && find('#overview-models').textContent.includes('Gemini Helium (XHigh)')
             && find('#overview-models').textContent.includes('gpt-5.4-mini');
     }
     if (phase === 'stats-read') return !result && click(read);
+    if (phase === 'stats-home') return click(find('#stats-home'));
     if (phase === 'stats-settings') return click(find('#stats-settings'));
     if (phase === 'stats-settings-shortcut') {
         document.dispatchEvent(new KeyboardEvent('keydown', {key:',', metaKey:true, bubbles:true, cancelable:true}));
@@ -206,7 +275,8 @@
         return matchMedia('(prefers-color-scheme: dark)').matches === (phase === 'stats-settings-dark')
             && visible(dialog) && dialog.getBoundingClientRect().width <= window.innerWidth
             && dialog.querySelectorAll('[role="switch"]').length === 2
-            && visible(refresh) && !refresh.checked && visible(counts) && counts.checked
+            && visible(refresh) && refresh.checked && visible(counts) && counts.checked
+            && !dialog.textContent.includes('接入命令')
             && visible(find('#settings-done')) && dialog.scrollWidth <= dialog.clientWidth + 1
             && dialog.scrollHeight <= dialog.clientHeight + 1;
     }
@@ -231,7 +301,7 @@
         const text = result.textContent.normalize('NFKC').replace(/,/g, '');
         if (key === 'kimi') return visible(chart) && text.includes('794');
         if (key === 'codex') return visible(chart) && text.includes('509') && !text.includes('794');
-        if (key === 'antigravity_app') return visible(chart) && text.includes('827') && !text.includes('1654');
+        if (key === 'antigravity_app') return visible(chart) && text.includes('950') && !text.includes('1900');
         return false;
     }
     return false;

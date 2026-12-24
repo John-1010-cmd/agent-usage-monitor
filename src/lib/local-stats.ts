@@ -13,6 +13,7 @@ export type RequestError = { date: string | null; model: string | null; kind: ty
 export type Part = { hour: number | null; long: boolean; records: number; values: (string | null)[] };
 export type Bucket = {
   content?: { timed: number; aggregateOnly: number; tokens: string; ms: string; peakTenths: string };
+  estimate?: { timed: number; tokens: string; ms: string; peakTenths: string | null };
   parts?: Part[]; skippedTiming?: number;
   date: string | null; model: string | null; records: number; fields: Measure[];
   timed: number; timedOutput: string | null; generationMs: string | null;
@@ -20,6 +21,7 @@ export type Bucket = {
 };
 export type RequestEvent = {
   content?: { tokens: string; ms: string };
+  estimate?: { ms: string; speedTenths: string };
   multiResponseTurn?: true;
   atMs: number; model: string | null; values: (string | null)[];
   generationMs: string | null; firstMs: string | null;
@@ -94,6 +96,41 @@ function validParts(b: Bucket, client: Client, native: boolean) {
   return n === b.records && fields.every((f, j) => f.n === b.fields[j]!.n && f.sum === BigInt(b.fields[j]!.sum ?? 0));
 }
 
+function estimateRemainder(t: NonNullable<Bucket["estimate"]>) {
+  return {
+    timed: t.timed, tokens: BigInt(t.tokens), ms: BigInt(t.ms),
+    peak: t.peakTenths === null ? null : BigInt(t.peakTenths), peakFound: false,
+  };
+}
+
+const earliestMs = 946684800000, endMs = 4102444800000;
+const maxDurationMs = BigInt(endMs - earliestMs - 1);
+const estimateRate = (tokens: bigint, ms: bigint) => (tokens * 10000n + ms / 2n) / ms;
+const peakEligible = (tokens: bigint, ms: bigint) => ms >= 1000n && tokens >= 100n;
+
+// Reconcile the full bucket and what remains beyond the recent-event limit.
+// A fast but short response may raise the average above the eligible peak.
+function validEstimate(t: ReturnType<typeof estimateRemainder>, output: { n: number; sum: bigint }) {
+  if (!t.timed) return !t.tokens && !t.ms && (t.peak === null || t.peakFound);
+  const n = BigInt(t.timed);
+  if (t.timed > output.n || t.tokens > output.sum || (t.timed === output.n && t.tokens !== output.sum)
+    || t.tokens < n || t.ms < 100n * n || t.ms > n * maxDurationMs) return false;
+  if (t.timed === 1) {
+    if (!peakEligible(t.tokens, t.ms)) return t.peak === null || t.peakFound;
+    const rate = estimateRate(t.tokens, t.ms);
+    return t.peak !== null && (t.peakFound ? rate <= t.peak : rate === t.peak);
+  }
+  // Unless already confirmed by an event, the peak must be possible with
+  // at least 1 token and 100 ms left for each of the other samples.
+  if (t.peak !== null && !t.peakFound) {
+    const maxTokens = t.tokens - (n - 1n);
+    const maxMs = t.ms - 100n * (n - 1n);
+    if (!peakEligible(maxTokens, maxMs) || t.peak > estimateRate(maxTokens, 1000n)
+      || t.peak < estimateRate(100n, maxMs)) return false;
+  }
+  return true;
+}
+
 function validEvents(events: RequestEvent[], groups: Bucket[], unique: number, client: Client) {
   if (!Array.isArray(events) || events.length > Math.min(unique, 4096)) return false;
   const remaining = new Map(groups.map(g => [g.date + "/" + (g.model ?? ""), {
@@ -103,14 +140,16 @@ function validEvents(events: RequestEvent[], groups: Bucket[], unique: number, c
     content: g.content?.timed ?? 0, aggregateOnly: g.content?.aggregateOnly ?? 0,
     tokens: BigInt(g.content?.tokens ?? 0),
     contentMs: BigInt(g.content?.ms ?? 0), peak: BigInt(g.content?.peakTenths ?? 0),
+    estimate: g.estimate && estimateRemainder(g.estimate),
   }]));
   let previous = Infinity;
   for (const event of events) {
     if (!exact(event, ["atMs", "model", "values", "generationMs", "firstMs",
-      ...(event?.content === undefined ? [] : ["content"]), ...(event?.multiResponseTurn === undefined ? [] : ["multiResponseTurn"])])
+      ...(event?.content === undefined ? [] : ["content"]), ...(event?.estimate === undefined ? [] : ["estimate"]),
+      ...(event?.multiResponseTurn === undefined ? [] : ["multiResponseTurn"])])
       || (event.multiResponseTurn !== undefined && (client !== "codex" || event.multiResponseTurn !== true
         || event.generationMs !== null || event.content !== undefined || !event.model))
-      || !count(event.atMs) || event.atMs < 946684800000 || event.atMs >= 4102444800000 || event.atMs > previous
+      || !count(event.atMs) || event.atMs < earliestMs || event.atMs >= endMs || event.atMs > previous
       || !validModel(event.model) || !Array.isArray(event.values) || event.values.length !== 5
       || !event.values.every(v => v === null || decimal(v)) || event.values.every(v => v === null)) return false;
     previous = event.atMs;
@@ -128,6 +167,24 @@ function validEvents(events: RequestEvent[], groups: Bucket[], unique: number, c
         || (row.ms -= BigInt(event.generationMs)) < 0n || (row.timedOutput -= out) < 0n) return false;
     }
     if (event.firstMs !== null && (!decimal(event.firstMs) || --row.first < 0 || (row.firstMs -= BigInt(event.firstMs)) < 0n)) return false;
+    const estimate = row.estimate;
+    if (event.estimate !== undefined) {
+      const sample = event.estimate;
+      if (!estimate || !estimate.timed || !exact(sample, ["ms", "speedTenths"])
+        || !decimal(sample.ms) || !decimal(sample.speedTenths)) return false;
+      const ms = BigInt(sample.ms), tokens = BigInt(event.values[2] ?? 0);
+      if (!tokens || ms < 100n || ms > maxDurationMs) return false;
+      const rate = estimateRate(tokens, ms);
+      if (rate !== BigInt(sample.speedTenths)) return false;
+      if (peakEligible(tokens, ms)) {
+        if (estimate.peak === null || rate > estimate.peak) return false;
+        if (rate === estimate.peak) estimate.peakFound = true;
+      }
+      estimate.timed--;
+      estimate.tokens -= tokens;
+      estimate.ms -= ms;
+    }
+    if (estimate && !validEstimate(estimate, row.fields[2]!)) return false;
     if (event.content !== undefined) {
       const sample = event.content;
       if (!exact(sample, ["tokens", "ms"]) || !decimal(sample.tokens) || !decimal(sample.ms)
@@ -157,7 +214,9 @@ function validGroups(groups: Bucket[], { coverage, fields, days, source, history
   let records = 0;
   for (const b of groups) {
     const basic = ["date", "model", "records", "fields", "timed", "timedOutput", "generationMs"];
-    if (!exact(b, basic) && (!exact(b, [...basic, "peakTenths", "firstMs", "firstCount", ...(b?.parts === undefined ? [] : ["parts", "skippedTiming"]), ...(b?.content === undefined ? [] : ["content"])])
+    if (!exact(b, basic) && (!exact(b, [...basic, "peakTenths", "firstMs", "firstCount",
+      ...(b?.parts === undefined ? [] : ["parts", "skippedTiming"]), ...(b?.content === undefined ? [] : ["content"]),
+      ...(b?.estimate === undefined ? [] : ["estimate"])])
       || !count(b.firstCount!) || b.firstCount! > b.records
       || (b.firstCount ? !decimal(b.firstMs!) : b.firstMs !== null)
       || (b.timed ? !decimal(b.peakTenths!) : b.peakTenths !== null))) return false;
@@ -182,6 +241,13 @@ function validGroups(groups: Bucket[], { coverage, fields, days, source, history
     if (keys.has(key)) return false;
     keys.add(key);
     const output = b.fields[2]!;
+    if (b.estimate !== undefined) {
+      const t = b.estimate;
+      if (source !== "codex" || !b.date || !exact(t, ["timed", "tokens", "ms", "peakTenths"])
+        || !count(t.timed) || !t.timed || !decimal(t.tokens) || !decimal(t.ms)
+        || (t.peakTenths !== null && !decimal(t.peakTenths))
+        || !validEstimate(estimateRemainder(t), { n: output.n, sum: BigInt(output.sum ?? 0) })) return false;
+    }
     if (b.timed === 0 ? b.timedOutput !== null || b.generationMs !== null
       : b.timed > output.n || !decimal(b.timedOutput) || !decimal(b.generationMs) || b.generationMs === "0"
         || BigInt(b.timedOutput!) > BigInt(output.sum!)) return false;
@@ -249,6 +315,39 @@ export async function readLocalSnapshot(id: number, source: Client) {
     if (reply && validSnapshot(reply, source)) return reply;
   } catch { /* Native diagnostics and personal paths stay outside the view. */ }
   return null;
+}
+
+type Overview = Record<Client, LocalSnapshot | null>;
+export type OverviewRequest = { query: "localOverview"; id: number; menuTicket?: number }
+  | { query: "localCached" } | { query: "localProgress"; id: number };
+
+// Cached and in-flight data must pass the same checks as the final response.
+async function overviewReply(request: OverviewRequest): Promise<Overview> {
+  const result: Overview = { codex: null, antigravity_app: null, kimi: null };
+  try {
+    const reply = await window.__TAURI__?.core?.invoke<Overview>("read_dashboard", { request });
+    if (!reply || !exact(reply, clients)) return result;
+    for (const client of clients) {
+      try {
+        const report = reply[client];
+        if (report && validSnapshot(report, client)) result[client] = report;
+      } catch { /* A malformed report must not discard other clients. */ }
+    }
+  } catch { /* Do not forward native diagnostics to the view. */ }
+  return result;
+}
+
+export function readLocalOverview(id: number, menuTicket?: number) {
+  return overviewReply({ query: "localOverview", id, ...(menuTicket === undefined ? {} : { menuTicket }) });
+}
+
+export const readCachedOverview = () => overviewReply({ query: "localCached" });
+export const readOverviewProgress = (id: number) => overviewReply({ query: "localProgress", id });
+
+export async function clearLocalCache(): Promise<boolean> {
+  try {
+    return await window.__TAURI__?.core?.invoke("read_dashboard", { request: { query: "localClear" } }) === true;
+  } catch { return false; }
 }
 
 export async function cancelLocalSnapshot(id: number) {

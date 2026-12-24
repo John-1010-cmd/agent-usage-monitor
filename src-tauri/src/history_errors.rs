@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Id = [u8; 32];
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     Quota,
@@ -22,7 +22,7 @@ pub enum Category {
     Other,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Clone, Deserialize)]
 pub struct ErrorBucket {
     pub date: Option<String>,
     pub model: Option<String>,
@@ -30,7 +30,7 @@ pub struct ErrorBucket {
     pub records: u32,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Incident {
     date: Option<NaiveDate>,
     model: Option<String>,
@@ -38,8 +38,9 @@ struct Incident {
     owner: Option<Id>,
 }
 
-#[derive(Default, Debug, Eq, PartialEq)]
+#[derive(Clone, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Failures {
+    #[serde(with = "crate::usage_snapshot::keyed")]
     entries: BTreeMap<Id, Option<Incident>>,
     step_turns: BTreeSet<Id>,
 }
@@ -221,6 +222,11 @@ struct Planner {
 }
 
 impl Failures {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn cache_weight(&self) -> usize {
+        self.entries.len() + self.step_turns.len()
+    }
+
     fn insert(&mut self, key: Id, incident: Option<Incident>) {
         self.entries
             .entry(key)
@@ -420,7 +426,10 @@ impl Failures {
             identity_digest(tool, &[conversation, &row.step_index.to_string()]),
             Some(Incident {
                 date: row.created_at.as_deref().and_then(day),
-                model: row.model.as_deref().and_then(model_label),
+                model: row
+                    .model
+                    .as_deref()
+                    .and_then(|name| crate::antigravity_history::planner_model_label(tool, name)),
                 kind,
                 owner: None,
             }),

@@ -1,17 +1,20 @@
 //! Scopes for a foreground full-history scan only. The diagnostic sampler
 //! still accepts independent sessions only. Never compare counts to infer kinship.
-use super::{Key, Lineage, Object, Tool, identity_digest, main_session, valid_identifier};
-use serde::Deserialize;
+use super::{
+    Key, Lineage, Object, Tool, app_source, identity_digest, main_session_for_scope,
+    valid_identifier,
+};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Role {
     #[default]
     Main,
     Agent,
     Fork,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Owner {
     pub role: Role,
     pub thread: Key,
@@ -62,7 +65,7 @@ fn key(id: &str) -> Key {
 }
 
 pub(super) fn owner(line: &[u8]) -> Option<Owner> {
-    if let Some(thread) = main_session(line) {
+    if let Some(thread) = main_session_for_scope(line, true) {
         return Some(Owner {
             role: Role::Main,
             thread,
@@ -87,10 +90,8 @@ pub(super) fn owner(line: &[u8]) -> Option<Owner> {
     path.forked_from_id = None;
     let (role, parent) = match t.source {
         Origin::App(source)
-            if matches!(
-                source.as_str(),
-                "cli" | "vscode" | "desktop" | "app-server" | "app_server"
-            ) && t.session_id == t.id
+            if app_source(&source, true)
+                && t.session_id == t.id
                 && t.parent_thread_id.is_none() =>
         {
             (Role::Fork, t.forked_from_id?)
@@ -152,7 +153,7 @@ pub(super) enum Scope {
 
 /// (workspace + session, agent id). A missing or ambiguous spawn cannot be
 /// resolved by another session that happens to use the same agent name.
-#[derive(Clone, Copy, Ord, PartialOrd, PartialEq, Eq)]
+#[derive(Clone, Copy, Ord, PartialOrd, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Node(Key, Key);
 impl Node {
     pub fn new(workspace: &str, session: &str, agent: &str) -> Self {

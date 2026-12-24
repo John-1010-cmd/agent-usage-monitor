@@ -157,12 +157,15 @@ pub fn probe(view: tauri::Webview) {
                 println!("alpha:failed:{command}");
                 break;
             }
-            let layout = matches!(
-                command.as_str(),
-                "layout-light" | "layout-dark" | "layout-narrow"
-            );
+            let wide =
+                matches!(command.as_str(), "layout-wide" | "layout-wide-dark") && stats_probe();
+            let layout = wide
+                || matches!(
+                    command.as_str(),
+                    "layout-light" | "layout-dark" | "layout-narrow"
+                );
             if layout {
-                let dark = command == "layout-dark";
+                let dark = command.ends_with("-dark");
                 let narrow = command == "layout-narrow";
                 if view
                     .with_webview(move |window| {
@@ -171,10 +174,11 @@ pub fn probe(view: tauri::Webview) {
                                 view: *mut std::ffi::c_void,
                                 dark: bool,
                                 narrow: bool,
+                                wide: bool,
                             );
                         }
                         // SAFETY: only this isolated smoke window, on the main thread.
-                        unsafe { aum_alpha_appearance(window.inner(), dark, narrow) };
+                        unsafe { aum_alpha_appearance(window.inner(), dark, narrow, wide) };
                     })
                     .is_err()
                 {

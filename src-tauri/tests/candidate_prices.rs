@@ -77,6 +77,28 @@ fn empty() -> Value {
 }
 
 #[test]
+fn app_opus_prices_round_trip_only_for_verified_levels() {
+    let home = Home::new();
+    for model in [
+        "claude-opus-5-5",
+        "claude-opus-5-5-low",
+        "claude-opus-5-5-high-private",
+        "private/claude-opus-5-5-medium",
+    ] {
+        let rules = json!([{"scope":"antigravity_app","model":model,"rates":null}]);
+        assert_eq!(home.save(&Value::Null, rules), json!({"status":"invalid"}));
+    }
+    let rules = json!([
+        {"scope":"antigravity_app","model":"claude-opus-5-5-high","rates":{
+            "input":"1000000","output":"2000000","cache":"0","write":null
+        }},
+        {"scope":"all","model":"claude-opus-5-5-medium","rates":null},
+    ]);
+    assert_eq!(home.save(&Value::Null, rules.clone())["status"], "ok");
+    assert_eq!(home.load()["entries"], rules);
+}
+
+#[test]
 fn missing_settings_have_no_side_effects_and_remain_private_across_reloads() {
     let home = Home::new();
     assert_eq!(home.load(), empty());

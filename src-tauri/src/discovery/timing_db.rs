@@ -12,7 +12,10 @@ use std::{
     io::{self, Read},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const IMAGE_LIMIT: usize = 128 << 20;
@@ -193,12 +196,32 @@ fn memory_db(mut image: Vec<u8>, wal: &[u8], stop: &AtomicBool) -> Option<Connec
     Some(db)
 }
 
-pub(crate) fn with_timing_db<T>(
+// The caller binds this projection to one unchanged transcript. The DB and
+// its optional WAL have independent lifetimes and must both be pinned anew.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Projected<T> {
+    image: [u8; 32],
+    wal: Option<[u8; 32]>,
+    pub(crate) value: T,
+}
+
+#[cfg(test)]
+fn with_timing_db<T>(
     home: &Path,
     session: &str,
     stop: &AtomicBool,
     f: impl FnOnce(&Connection) -> Option<T>,
 ) -> Option<T> {
+    Arc::into_inner(project_timing(home, session, stop, None, f)?).map(|p| p.value)
+}
+
+pub(crate) fn project_timing<T>(
+    home: &Path,
+    session: &str,
+    stop: &AtomicBool,
+    prior: Option<&Arc<Projected<T>>>,
+    f: impl FnOnce(&Connection) -> Option<T>,
+) -> Option<Arc<Projected<T>>> {
     if stop.load(Ordering::Relaxed)
         || session.len() != 36
         || !session.bytes().enumerate().all(|(i, b)| {
@@ -222,25 +245,57 @@ pub(crate) fn with_timing_db<T>(
         }
         Some((pin(&dir, &name, IMAGE_LIMIT)??, pin(&dir, &wal, WAL_LIMIT)?))
     };
+    // The on-disk representation retains no SQLite file or pathname.
+    // Match exactly the fields used for the second pin below.
+    fn stamp(pin: &Pinned) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let m = &pin.meta;
+        let mut hash = Sha256::new();
+        for n in [
+            m.dev(),
+            m.ino(),
+            m.size(),
+            m.nlink(),
+            m.mtime() as u64,
+            m.mtime_nsec() as u64,
+            m.ctime() as u64,
+            m.ctime_nsec() as u64,
+        ] {
+            hash.update(n.to_le_bytes());
+        }
+        hash.finalize().into()
+    }
     let (source, log) = open()?;
+    let image_stamp = stamp(&source);
+    let wal_stamp = log.as_ref().map(stamp);
+    let matches = |image: &Metadata, wal: Option<&Metadata>| {
+        let same = match (&log, wal) {
+            (Some(a), Some(b)) => unchanged(&a.meta, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same && unchanged(&source.meta, image) && !stop.load(Ordering::Relaxed)
+    };
+    let stable = || {
+        let (latest, other) = open()?;
+        matches(&latest.meta, other.as_ref().map(|f| &f.meta)).then_some(())
+    };
+    if let Some(cached) = prior.filter(|p| p.image == image_stamp && p.wal == wal_stamp) {
+        stable()?;
+        return Some(Arc::clone(cached));
+    }
     let image = bytes(&source, stop)?;
     let wal = match &log {
         Some(file) => bytes(file, stop)?,
         None => vec![],
     };
-    let stable = || {
-        let (latest, other) = open()?;
-        let same = match (&log, &other) {
-            (Some(a), Some(b)) => unchanged(&a.meta, &b.meta),
-            (None, None) => true,
-            _ => false,
-        };
-        (same && unchanged(&source.meta, &latest.meta) && !stop.load(Ordering::Relaxed))
-            .then_some(())
-    };
     stable()?;
     let db = memory_db(image, &wal, stop)?;
     let result = f(&db)?;
     stable()?;
-    Some(result)
+    Some(Arc::new(Projected {
+        image: image_stamp,
+        wal: wal_stamp,
+        value: result,
+    }))
 }

@@ -5,6 +5,7 @@ export type MenuDetail = {
   speed: string | null; // tenths of a token / second
   priced: number; timed: number; records: number; minute: number;
   content?: { timed: number; records: number; speed: string };
+  estimate?: { timed: number; records: number; speed: string };
 };
 
 let pending = Promise.resolve();
@@ -16,9 +17,11 @@ export function updateMenu(busy: boolean, sources: number, output: string | null
   if (output !== null && detail) {
     const { cost, speed, priced, timed, records, minute } = detail;
     request.detail = { cost, speed, priced, timed, records, minute };
-    if (detail.content) {
-      const { timed, records, speed } = detail.content;
-      request.detail.content = { timed, records, speed };
+    for (const key of ["content", "estimate"] as const) {
+      const timing = detail[key];
+      if (!timing) continue;
+      const { timed, records, speed } = timing;
+      request.detail[key] = { timed, records, speed };
     }
   }
   pending = pending.then(async () => {

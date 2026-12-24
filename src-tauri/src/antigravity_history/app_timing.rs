@@ -3,7 +3,7 @@
 //! The database schema is client-private: verify the two independent clocks,
 //! step references and copies of the meter before trusting a duration.
 use super::{Group, Key, Source, Stage, Tool, agree, identity_digest, valid_identifier};
-use crate::discovery::timing_db::with_timing_db;
+use crate::discovery::timing_db::{Projected, project_timing};
 use rusqlite::Connection;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -173,7 +173,10 @@ fn step<'a>(
     })
 }
 
-struct Timing {
+pub(crate) type Timings = std::sync::Arc<Projected<Vec<(Key, Timing)>>>;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Timing {
     stream: u64,
     first: u64,
 }
@@ -324,21 +327,24 @@ impl Stage {
         self.conversation.as_deref()
     }
 
-    pub(crate) fn attach_timing(&mut self, home: &Path, stop: &AtomicBool) {
-        let Some(session) = self.timing_session() else {
-            return;
-        };
-        let Some(samples) = with_timing_db(home, session, stop, |db| load(db, self, session, stop))
-        else {
-            return;
-        };
-        for (key, timing) in samples {
-            if let Some(group) = self.steps.groups.get_mut(&key) {
+    pub(crate) fn attach_timing(
+        &mut self,
+        home: &Path,
+        stop: &AtomicBool,
+        prior: Option<&Timings>,
+    ) -> Option<Timings> {
+        let session = self.timing_session()?;
+        let samples = project_timing(home, session, stop, prior, |db| {
+            load(db, self, session, stop)
+        })?;
+        for (key, timing) in &samples.value {
+            if let Some(group) = self.steps.groups.get_mut(key) {
                 group.native_stream = group.generation_ms.is_none();
                 group.ambiguous_timing |= !agree(&mut group.generation_ms, Some(timing.stream));
                 group.ambiguous_first |= !agree(&mut group.first_ms, Some(timing.first));
             }
         }
+        Some(samples)
     }
 }
 

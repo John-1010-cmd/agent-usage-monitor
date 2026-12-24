@@ -40,7 +40,7 @@ export function TokenHint() {
     };
     const show = (event: Event) => {
       if (!(event.target instanceof HTMLElement)) return;
-      const el = event.type === "focusin" && event.target.matches("button.overview-source")
+      const el = event.type === "focusin" && event.target.matches("button.overview-source, .flow-node")
         ? event.target.querySelector<HTMLElement>(".token-amount")
         : event.target.closest<HTMLElement>(".token-amount");
       if (!el?.dataset.exact) return;

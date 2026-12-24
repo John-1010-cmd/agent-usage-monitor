@@ -1,7 +1,7 @@
 import type { Readings } from "./stats-summary";
 import { clients, type Bucket, type Client, type Measure } from "../../lib/local-stats.ts";
 
-import { defaultPrices, formatUsd, hasLongPrice, priceFor, quote, type PriceBook } from "./reference-prices.ts";
+import { defaultPrices, formatUsd, hasLongPrice, opus55Levels, priceFor, quote, type PriceBook } from "./reference-prices.ts";
 
 const gemini = /^gemini-4-(neon|carbon|hydrogen|helium)(?:-(low|medium|high|xhigh))?$/u;
 const title = (s: string) => s === "xhigh" ? "XHigh" : s.charAt(0).toUpperCase() + s.slice(1);
@@ -11,6 +11,8 @@ export function modelName(model: string | null): string {
   if (model.startsWith("requested-")) return modelName(model.slice(10)) + " · 请求型号";
   const match = model.match(gemini);
   if (match) return "Gemini " + title(match[1]!) + (match[2] ? " (" + title(match[2]) + ")" : "");
+  const level = opus55Levels.get(model);
+  if (level) return "Claude Opus 5.5 (" + level + ")";
   if (model === "codex-auto-review") return "Codex Auto Review";
   if (model.endsWith("-family")) return model.slice(0, -7) + " 系列";
   return model;
@@ -102,6 +104,7 @@ export function menuTotals(histories: Readings, failed: Client[], visible: boole
   const today = local.toISOString().slice(0, 10);
   let sources = 0, priced = 0, timed = 0, records = 0;
   let sum = 0n, cost = 0n, ms = 0n, tokens = 0n;
+  let estimateMs = 0n, estimateTokens = 0n, estimateTimed = 0;
   let contentMs = 0n, contentTokens = 0n, messages = 0, codex = 0;
   for (const client of ready) {
     const history = histories[client]!.snapshot.history!;
@@ -114,6 +117,11 @@ export function menuTotals(histories: Readings, failed: Client[], visible: boole
       tokens += BigInt(b.timedOutput ?? 0);
       if (client === "codex") {
         codex += b.records;
+        if (b.estimate) {
+          estimateTimed += b.estimate.timed;
+          estimateTokens += BigInt(b.estimate.tokens);
+          estimateMs += BigInt(b.estimate.ms);
+        }
         if (b.content) {
           messages += b.content.timed;
           contentTokens += BigInt(b.content.tokens);
@@ -133,6 +141,8 @@ export function menuTotals(histories: Readings, failed: Client[], visible: boole
   const detail = prices && sources && visible ? {
     minute: local.getUTCHours() * 60 + local.getUTCMinutes(), records, priced, timed,
     cost: priced ? String(cost) : null, speed: ms ? String((tokens * 10000n + ms / 2n) / ms) : null,
+    ...(estimateMs ? { estimate: { timed: estimateTimed, records: codex,
+      speed: String((estimateTokens * 10000n + estimateMs / 2n) / estimateMs) } } : {}),
     ...(contentMs ? { content: { timed: messages, records: codex,
       speed: String((contentTokens * 10000n + contentMs / 2n) / contentMs) } } : {}),
   } : undefined;

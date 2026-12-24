@@ -3,7 +3,7 @@ import { unresolvedRows, type Client, type Day, type LocalSnapshot, type Measure
 import { names } from "./monitor-format";
 import { tokenAmount, TokenHint } from "./TokenAmount";
 import { Icon } from "./Workspace";
-import { speed } from "./stats-summary";
+import { addTiming, rate, speed, timingTotals } from "./stats-summary";
 
 const format = new Intl.NumberFormat("zh-CN");
 const amount = (value?: Measure) => value?.sum == null ? "—" : format.format(BigInt(value.sum));
@@ -80,14 +80,8 @@ function Usage({ snapshot }: { snapshot: LocalSnapshot }) {
   const { coverage: c, fields, days, source, history } = snapshot;
   const kimi = source === "kimi";
   const nativeSteps = source === "antigravity_app" && !!history?.nativeKeys;
-  const content = history?.breakdown.reduce((a, b) => ({
-    timedOutput: a.timedOutput + BigInt(b.content?.tokens ?? 0), ms: a.ms + BigInt(b.content?.ms ?? 0),
-    timed: a.timed + (b.content?.timed ?? 0),
-  }), { timedOutput: 0n, ms: 0n, timed: 0 });
-  const time = history?.breakdown.reduce((a, b) => ({
-    timedOutput: a.timedOutput + BigInt(b.timedOutput ?? 0), ms: a.ms + BigInt(b.generationMs ?? 0),
-    timed: a.timed + b.timed,
-  }), { timedOutput: 0n, ms: 0n, timed: 0 });
+  const time = history.breakdown.reduce(addTiming, timingTotals());
+  const { content, estimate } = time;
   const labels = kimi ? ["其他输入", "缓存读取", "输出", "缓存创建", "缓存写入"]
     : nativeSteps ? ["记录的输入", "缓存读取", "输出", "推理输出", "总量"]
     : ["输入", "其中缓存输入", "输出", "其中推理输出", "总量"];
@@ -97,9 +91,12 @@ function Usage({ snapshot }: { snapshot: LocalSnapshot }) {
       <div><dt><Icon name="records" />{kimi || nativeSteps ? "去重步骤" : "去重响应"}</dt><dd>{c.unique ? format.format(c.unique) : "—"}</dd></div>
       <div><dt><Icon name="archive" />读入文件</dt><dd>{format.format(c.read)}<small> / {format.format(c.candidates)} 份</small></dd></div>
     </dl>
-    {time && time.timed > 0 && <p className="stats-footnote"><Icon name="speed" />历史速度 {speed(time)} tok/s · 覆盖 {format.format(time.timed)} 条。
+    {estimate.timed > 0 && <p className="stats-footnote"><Icon name="speed" />Codex 响应估算 {speed(estimate)} tok/s ·
+      长响应峰值 {rate(estimate.peak)}{estimate.peak !== null && " tok/s"} ·
+      覆盖 {format.format(estimate.timed)} / {format.format(c.unique)} 条。输出含推理 Token，耗时包含等待首次输出的时间。峰值仅统计耗时至少 1 秒且输出至少 100 Token 的响应。</p>}
+    {time.timed > 0 && <p className="stats-footnote"><Icon name="speed" />{estimate.timed ? "响应速度" : "历史速度"} {speed(time)} tok/s · 覆盖 {format.format(time.timed)} 条。
       {kimi ? "按日志流式时长估算。" : "按对应输出与生成时长汇总。"}</p>}
-    {content && content.timed > 0 && <p className="stats-footnote"><Icon name="speed" />正文生成速度 {speed(content)} tok/s ·
+    {content.timed > 0 && <p className="stats-footnote"><Icon name="speed" />正文生成速度 {speed(content)} tok/s ·
       覆盖 {format.format(content.timed)} 条。不含推理与工具调用。</p>}
     {days.length > 0 && <OutputChart key={snapshot.asOfMs} days={days} output={fields[2]!} />}
     {c.unique === 0 ? <div className="stats-box stats-notice"><h3>暂时没有可汇总的用量</h3>

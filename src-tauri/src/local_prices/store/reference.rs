@@ -1,7 +1,7 @@
 //! Isolated candidate preferences. Neither ledger prices nor logs are touched.
 //! Loading an absent catalog never creates directories or a lock file.
 use super::{CStr, Error, File, Path, REFERENCE, contents, open_at, verify_directory, write_at};
-use crate::usage_breakdown::model_label;
+use crate::usage_breakdown::app_model_label;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -68,7 +68,7 @@ fn valid(entries: &[Entry]) -> bool {
                 e.scope.as_str(),
                 "all" | "codex" | "kimi" | "antigravity_app" | "antigravity_ide"
             ) && !e.model.ends_with("-family")
-                && model_label(&e.model).as_ref() == Some(&e.model)
+                && app_model_label(&e.model).as_ref() == Some(&e.model)
                 && keys.insert((&e.scope, &e.model))
                 && e.rates.as_ref().is_none_or(|r| {
                     [

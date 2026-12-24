@@ -48,6 +48,7 @@ static NSImage *usageMeter(void) {
 @property(nonatomic, strong) NSStatusItem *item;
 @property(nonatomic, strong) NSMenuItem *summary;
 @property(nonatomic, strong) NSMenuItem *detail;
+@property(nonatomic, strong) NSMenuItem *estimate;
 @property(nonatomic, strong) NSMenuItem *overview;
 @property(nonatomic, strong) NSMenuItem *refresh;
 @property(nonatomic, strong) NSMenuItem *settings;
@@ -57,7 +58,7 @@ static NSImage *usageMeter(void) {
 @implementation AUMUsageMenu
 - (void)choose:(NSMenuItem *)sender {
     if (self.selectAction && sender.enabled) {
-        if (sender.tag == 1 || sender.tag == 2 || sender.tag == 3 || sender.tag == 6) {
+        if (sender.tag == 1 || sender.tag == 2 || sender.tag == 3) {
             [NSApp activateIgnoringOtherApps:YES];
         }
         self.selectAction((int32_t)sender.tag);
@@ -94,6 +95,9 @@ static NSImage *usageMeter(void) {
     self.detail = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
     self.detail.enabled = NO;
     self.detail.hidden = YES;
+    self.estimate = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    self.estimate.enabled = NO;
+    self.estimate.hidden = YES;
     [menu addItem:NSMenuItem.separatorItem];
     [self add:menu title:@"显示主窗口" tag:1];
     self.overview = [self add:menu title:@"查看用量概览" tag:2];
@@ -128,7 +132,7 @@ bool aum_status_install(AUMSelect selected) {
 }
 
 void aum_status_update(bool busy, const char *summary, const char *detail,
-                       const char *amount, const char *exact) {
+                       const char *amount, const char *exact, const char *estimate) {
     if (!NSThread.isMainThread || !current || !summary || !amount || !exact) return;
     NSStatusBarButton *button = current.item.button;
     BOOL visible = *amount && *exact;
@@ -148,6 +152,10 @@ void aum_status_update(bool busy, const char *summary, const char *detail,
     current.summary.toolTip = hint;
     current.detail.title = visible && detail ? [NSString stringWithUTF8String:detail] : @"";
     current.detail.hidden = !visible || detail == NULL;
+    current.estimate.title = visible && estimate ? [NSString stringWithUTF8String:estimate] : @"";
+    current.estimate.hidden = !visible || estimate == NULL;
+    current.estimate.toolTip = current.estimate.hidden ? nil :
+        @"按已匹配的 Codex 请求估算，包含推理 Token 和首个输出前的等待时间。";
     current.cancel.enabled = busy;
     current.overview.enabled = !busy;
     current.refresh.enabled = !busy;
@@ -155,13 +163,19 @@ void aum_status_update(bool busy, const char *summary, const char *detail,
 }
 
 #if AUM_DEBUG_STATUS
+bool aum_status_refresh(void) {
+    if (!NSThread.isMainThread || !current || !current.refresh.enabled) return false;
+    [current choose:current.refresh];
+    return true;
+}
+
 bool aum_status_matches(const char *expected, bool has_detail) {
     if (!NSThread.isMainThread || !current || !expected) return false;
     NSStatusBarButton *button = current.item.button;
     if (!button || !button.image.isTemplate || !NSEqualSizes(button.image.size, NSMakeSize(18, 18))) return false;
     if (![button.image.accessibilityDescription isEqualToString:AUMName] ||
         ![[current.item.menu itemWithTag:5].title isEqualToString:@"退出 AUM"]) return false;
-    // The final HH:mm depends on the time of the foreground scan.
+    // The final HH:mm depends on the time of the scan.
     if (has_detail) {
         NSString *exact = @"今日用量 20,320 Token";
         if (![button.title isEqualToString:@"2.03万"] ||
@@ -173,7 +187,9 @@ bool aum_status_matches(const char *expected, bool has_detail) {
             ![current.detail.title hasPrefix:@"参考费用 $0.02（4/5） · 平均生成 100.0 tok/s（1/5） · "] ||
             ![current.detail.title containsString:@"Codex 正文 60.0 tok/s（1/3）"] ||
             ![current.detail.title hasSuffix:@" UTC+8"]) return false;
-    } else if (!current.detail.hidden || current.detail.title.length != 0 ||
+    } else if (!current.estimate.hidden || current.estimate.title.length != 0 ||
+               current.estimate.toolTip.length != 0 ||
+               !current.detail.hidden || current.detail.title.length != 0 ||
                current.summary.toolTip.length != 0 ||
                ![button.title isEqualToString:(button.image ? @"" : @"AUM")] ||
                ![button.toolTip isEqualToString:AUMName] ||

@@ -417,6 +417,15 @@ pub(crate) fn cancel_foreground(app: &AppHandle<Wry>) {
     if let Some(state) = app.try_state::<Arc<DashboardState>>()
         && let Some(foreground) = &state.stats
     {
+        foreground.cancel_visible();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cancel_all_reads(app: &AppHandle<Wry>) {
+    if let Some(state) = app.try_state::<Arc<DashboardState>>()
+        && let Some(foreground) = &state.stats
+    {
         foreground.cancel(None);
     }
 }
@@ -466,6 +475,18 @@ mod local {
         Icons {},
         #[serde(rename = "localHistory")]
         History { id: NonZeroU32, source: Client },
+        #[serde(rename = "localOverview")]
+        Overview {
+            id: NonZeroU32,
+            #[serde(rename = "menuTicket")]
+            menu_ticket: Option<NonZeroU32>,
+        },
+        #[serde(rename = "localCached")]
+        Cached {},
+        #[serde(rename = "localProgress")]
+        Progress { id: NonZeroU32 },
+        #[serde(rename = "localClear")]
+        Clear {},
         #[serde(rename = "localCancel")]
         Cancel { id: NonZeroU32 },
         #[serde(rename = "localMenu")]
@@ -486,6 +507,9 @@ mod local {
         {
             return Err(ReadError::InvalidRequest);
         }
+        if value.get("menuTicket").is_some_and(|v| !v.is_u64()) {
+            return Err(ReadError::InvalidRequest);
+        }
         let request = Request::deserialize(value).map_err(|_| ReadError::InvalidRequest)?;
         if let Request::Menu {
             sources,
@@ -499,7 +523,8 @@ mod local {
                 // Option fields alone would accept omitted values or null.
                 || value.get("detail").is_some_and(|raw| {
                     raw.as_object().is_none_or(|obj| obj.len() != 6 + usize::from(obj.contains_key("content"))
-                        || obj.get("content").is_some_and(|v| !v.is_object()))
+                        + usize::from(obj.contains_key("estimate"))
+                        || ["content", "estimate"].iter().any(|key| obj.get(*key).is_some_and(|v| !v.is_object())))
                         || output.is_none()
                         || detail.as_ref().is_none_or(|d| !d.valid(*sources))
                 })
@@ -519,8 +544,15 @@ mod local {
 
     #[derive(Default)]
     pub(super) struct Foreground {
-        current: Mutex<Option<(NonZeroU32, Arc<AtomicBool>)>>,
+        current: Mutex<Option<ActiveRead>>,
+        cache: snapshot::CandidateCache,
         icons: std::sync::OnceLock<serde_json::Value>,
+    }
+    struct ActiveRead {
+        id: NonZeroU32,
+        cancelled: Arc<AtomicBool>,
+        menu: bool,
+        progress: snapshot::Overview,
     }
 
     // Keep the slot occupied until the blocking worker has actually exited.
@@ -537,7 +569,7 @@ mod local {
         }
     }
     impl Foreground {
-        fn begin(self: &Arc<Self>, id: NonZeroU32) -> Result<Lease, ReadError> {
+        fn begin(self: &Arc<Self>, id: NonZeroU32, menu: bool) -> Result<Lease, ReadError> {
             let mut slot = self
                 .current
                 .lock()
@@ -546,22 +578,66 @@ mod local {
                 return Err(ReadError::LedgerUnavailable);
             }
             let cancelled = Arc::new(AtomicBool::new(false));
-            *slot = Some((id, Arc::clone(&cancelled)));
+            *slot = Some(ActiveRead {
+                id,
+                menu,
+                progress: snapshot::Overview::default(),
+                cancelled: Arc::clone(&cancelled),
+            });
             Ok(Lease {
                 owner: Arc::clone(self),
                 cancelled,
             })
         }
 
+        fn publish(&self, token: &Arc<AtomicBool>, snapshot: &snapshot::Snapshot) {
+            if let Ok(mut slot) = self.current.lock()
+                && let Some(active) = slot.as_mut()
+                && !active.menu
+                && Arc::ptr_eq(token, &active.cancelled)
+                && !token.load(Ordering::Acquire)
+            {
+                let dest = match snapshot.source {
+                    Client::Codex => &mut active.progress.codex,
+                    Client::Kimi => &mut active.progress.kimi,
+                    Client::AntigravityApp => &mut active.progress.antigravity_app,
+                    Client::AntigravityIde => return,
+                };
+                *dest = Some(snapshot.clone());
+            }
+        }
+
+        // Drain once and only for the visible batch that produced the data.
+        fn take_progress(&self, id: NonZeroU32) -> snapshot::Overview {
+            if let Ok(mut slot) = self.current.lock()
+                && let Some(active) = slot.as_mut()
+                && id == active.id
+                && !active.menu
+                && !active.cancelled.load(Ordering::Acquire)
+            {
+                return std::mem::take(&mut active.progress);
+            }
+            snapshot::Overview::default()
+        }
+
         pub(super) fn cancel(&self, id: Option<NonZeroU32>) -> bool {
             if let Ok(slot) = self.current.lock()
-                && let Some((active, cancelled)) = &*slot
-                && id.is_none_or(|id| id == *active)
+                && let Some(active) = &*slot
+                && id.is_none_or(|id| id == active.id)
             {
-                cancelled.store(true, Ordering::Release);
+                active.cancelled.store(true, Ordering::Release);
                 return true;
             }
             false
+        }
+
+        pub(super) fn cancel_visible(&self) {
+            if let Ok(slot) = self.current.lock()
+                && let Some(active) = &*slot
+                && !active.menu
+            {
+                active.cancelled.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -622,9 +698,23 @@ mod local {
         let foreground = state.stats.as_ref().ok_or(ReadError::InvalidRequest)?;
         // Reserve before the first main-thread round trip. A hide or cancel
         // during URL / visibility checks must invalidate this read as well.
+        let from_menu = match &request {
+            Request::Overview {
+                menu_ticket: Some(ticket),
+                ..
+            } => {
+                if !crate::candidate_menu::claim_refresh(ticket.get()) {
+                    return Err(ReadError::InvalidRequest);
+                }
+                true
+            }
+            _ => false,
+        };
         let lease = match &request {
-            Request::History { id, .. } => Some(foreground.begin(*id)?),
-            Request::Cancel { .. } | Request::Menu { .. } | Request::Icons {} => None,
+            Request::History { id, .. } | Request::Overview { id, .. } => {
+                Some(foreground.begin(*id, from_menu)?)
+            }
+            _ => None,
         };
         let url = window.url().map_err(|_| ReadError::InvalidRequest)?;
         if !permitted(
@@ -634,7 +724,44 @@ mod local {
         ) {
             return Err(ReadError::InvalidRequest);
         }
+        let visible = || {
+            matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false))
+        };
         let source = match request {
+            Request::Cached {} => {
+                if !visible() {
+                    return Err(ReadError::InvalidRequest);
+                }
+                let owner = Arc::clone(foreground);
+                return tauri::async_runtime::spawn_blocking(move || {
+                    let home = std::env::home_dir().ok_or(ReadError::LedgerUnavailable)?;
+                    encode(owner.cache.preview(&home))
+                })
+                .await
+                .map_err(|_| ReadError::LedgerUnavailable)?;
+            }
+            Request::Progress { id } => {
+                if !visible() {
+                    return Err(ReadError::InvalidRequest);
+                }
+                return encode(foreground.take_progress(id));
+            }
+            Request::Clear {} => {
+                if !visible() {
+                    return Err(ReadError::InvalidRequest);
+                }
+                let slot = foreground
+                    .current
+                    .lock()
+                    .map_err(|_| ReadError::LedgerUnavailable)?;
+                // Cancellation can be acknowledged before the blocked worker
+                // exits. Invalidate even then. Cache epochs reject its writes.
+                if let Some(active) = slot.as_ref() {
+                    active.cancelled.store(true, Ordering::Release);
+                }
+                let home = std::env::home_dir().ok_or(ReadError::LedgerUnavailable)?;
+                return encode(foreground.cache.clear(&home));
+            }
             Request::Icons {} => {
                 let owner = Arc::clone(foreground);
                 return tauri::async_runtime::spawn_blocking(move || {
@@ -658,20 +785,34 @@ mod local {
                 ));
             }
             Request::Cancel { id } => return encode(foreground.cancel(Some(id))),
-            Request::History { source, .. } => source,
+            Request::History { source, .. } => Some(source),
+            Request::Overview { .. } => None,
         };
         let lease = lease.ok_or(ReadError::InvalidRequest)?;
-        if !matches!(window.is_visible(), Ok(true))
-            || !matches!(window.is_minimized(), Ok(false))
-            || lease.cancelled.load(Ordering::Acquire)
-        {
+        if (!from_menu && !visible()) || lease.cancelled.load(Ordering::Acquire) {
             return Err(ReadError::InvalidRequest);
         }
         tauri::async_runtime::spawn_blocking(move || {
             let home = std::env::home_dir().ok_or(ReadError::LedgerUnavailable)?;
-            let result = snapshot::read_history(&home, source, &lease.cancelled)
-                .map_err(|_| ReadError::LedgerUnavailable)?;
-            let encoded = encode(result)?;
+            let encoded = if let Some(source) = source {
+                encode(
+                    lease
+                        .owner
+                        .cache
+                        .read(&home, source, &lease.cancelled)
+                        .map_err(|_| ReadError::LedgerUnavailable)?,
+                )?
+            } else {
+                encode(
+                    lease
+                        .owner
+                        .cache
+                        .overview(&home, &lease.cancelled, |value| {
+                            lease.owner.publish(&lease.cancelled, value);
+                        })
+                        .map_err(|_| ReadError::SnapshotExpired)?,
+                )?
+            };
             if lease.cancelled.load(Ordering::Acquire) {
                 return Err(ReadError::SnapshotExpired);
             }
@@ -706,19 +847,52 @@ mod local {
         }
 
         #[test]
+        fn progress_is_consumed_once_by_its_foreground_read_only() {
+            let owner = Arc::new(Foreground::default());
+            let id = NonZeroU32::new(1).unwrap();
+            let lease = owner.begin(id, false).unwrap();
+            let result = snapshot::Snapshot {
+                source: Client::Codex,
+                as_of_ms: 42,
+                coverage: Default::default(),
+                fields: vec![],
+                days: vec![],
+                history: None,
+            };
+            owner.publish(&lease.cancelled, &result);
+            assert!(
+                owner
+                    .take_progress(NonZeroU32::new(2).unwrap())
+                    .codex
+                    .is_none()
+            );
+            assert_eq!(owner.take_progress(id).codex.unwrap().as_of_ms, 42);
+            assert!(owner.take_progress(id).codex.is_none());
+            owner.publish(&lease.cancelled, &result);
+            owner.cancel_visible();
+            assert!(owner.take_progress(id).codex.is_none());
+            drop(lease);
+            let menu = owner.begin(id, true).unwrap();
+            owner.publish(&menu.cancelled, &result);
+            assert!(owner.take_progress(id).codex.is_none());
+        }
+
+        #[test]
         fn only_matching_cancel_or_native_close_stops_active_worker() {
             let foreground = Arc::new(Foreground::default());
             let one = NonZeroU32::new(1).unwrap();
             let two = NonZeroU32::new(2).unwrap();
-            let held = foreground.begin(one).unwrap();
+            let held = foreground.begin(one, false).unwrap();
             assert!(!foreground.cancel(Some(two)));
             assert!(!held.cancelled.load(Ordering::Acquire));
-            assert!(foreground.begin(two).is_err());
+            assert!(foreground.begin(two, true).is_err());
             assert!(foreground.cancel(Some(one)));
             assert!(held.cancelled.load(Ordering::Acquire));
-            assert!(foreground.begin(two).is_err());
+            assert!(foreground.begin(two, false).is_err());
             drop(held);
-            let next = foreground.begin(two).unwrap();
+            let next = foreground.begin(two, true).unwrap();
+            foreground.cancel_visible();
+            assert!(!next.cancelled.load(Ordering::Acquire));
             assert!(!foreground.cancel(Some(one)));
             assert!(foreground.cancel(None));
             assert!(next.cancelled.load(Ordering::Acquire));
@@ -753,7 +927,16 @@ fn decode_request(body: &InvokeBody) -> Result<Read, ReadError> {
         #[cfg(target_os = "macos")]
         if matches!(
             request["query"].as_str(),
-            Some("localHistory" | "localCancel" | "localMenu" | "localIcons")
+            Some(
+                "localHistory"
+                    | "localOverview"
+                    | "localCancel"
+                    | "localMenu"
+                    | "localIcons"
+                    | "localCached"
+                    | "localProgress"
+                    | "localClear"
+            )
         ) {
             return local::decode(request).map(Read::Local);
         }
@@ -851,6 +1034,40 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn overview_and_clear_reject_arbitrary_commands_paths_and_invalid_grants() {
+        use serde_json::json;
+        let decode = |request| decode_request(&InvokeBody::Json(json!({"request":request})));
+        for valid in [
+            json!({"query":"localOverview","id":1}),
+            json!({"query":"localOverview","id":1,"menuTicket":23}),
+            json!({"query":"localClear"}),
+            json!({"query":"localCached"}),
+            json!({"query":"localProgress","id":42}),
+        ] {
+            assert!(matches!(decode(valid.clone()), Ok(Read::Local(_))));
+            for key in ["path", "command", "url", "source"] {
+                let mut invalid = valid.clone();
+                invalid[key] = json!("codex");
+                assert!(decode(invalid).is_err());
+            }
+        }
+        for invalid in [
+            json!({"query":"localTiming","action":"connect"}),
+            json!({"query":"localHistory","id":1,"source":"codex","menuTicket":1}),
+            json!({"query":"localProgress","id":0}),
+            json!({"query":"localProgress","id":1,"path":"/tmp"}),
+            json!({"query":"localCached","source":"kimi"}),
+            json!({"query":"localOverview","id":0}),
+            json!({"query":"localOverview","id":1,"menuTicket":0}),
+            json!({"query":"localOverview","id":1,"menuTicket":null}),
+            json!({"query":"localOverview","id":1,"menuTicket":4294967296u64}),
+        ] {
+            assert!(decode(invalid).is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn local_icons_only_accepts_a_fixed_no_argument_request() {
         use serde_json::json;
         let decode = |request| decode_request(&InvokeBody::Json(json!({"request":request})));
@@ -875,6 +1092,19 @@ mod tests {
         detailed["detail"] = json!({"cost": "1000", "speed": null, "priced": 1,
             "timed": 0, "records": 4, "minute": 1439});
         assert!(matches!(decode(detailed.clone()), Ok(Read::Local(_))));
+        let mut timed = detailed.clone();
+        timed["detail"]["estimate"] = json!({"speed":"791","timed":2,"records":2});
+        assert!(matches!(decode(timed.clone()), Ok(Read::Local(_))));
+        timed["detail"]["content"] = json!({"speed":"802","timed":1,"records":2});
+        assert!(matches!(decode(timed.clone()), Ok(Read::Local(_))));
+        for invalid in [
+            json!(null),
+            json!({"speed":"791","timed":2,"records":3}),
+            json!({"speed":"791","timed":2,"records":2,"firstMs":"40"}),
+        ] {
+            timed["detail"]["estimate"] = invalid;
+            assert!(decode(timed.clone()).is_err());
+        }
         for (key, val) in [
             ("cost", json!("-1")),
             ("cost", json!("001")),

@@ -69,9 +69,9 @@ class Element {
     this.events.get(name).add(fn);
   }
   removeEventListener(name, fn) { this.events.get(name)?.delete(fn); }
-  emit(type, target = this) {
-    const event = { type, target, preventDefault() {} };
-    this.events.get(type)?.forEach(fn => fn(event));
+  emit(type, target = this, detail) {
+    const event = { type, target, detail, preventDefault() { this.defaultPrevented = true; } };
+    for (const fn of [...(this.events.get(type) ?? [])]) fn(event);
   }
   all() { return [this, ...this.children.flatMap(c => c.all())]; }
 }
@@ -136,6 +136,34 @@ test('概览和来源页按万、亿展示 Token，用完整计量计算总和�
   assert.equal(requests('localHistory').length, 1);
 });
 
+test('流向图合并小额模型后保持总量，缺价与缺缓存均不补零', async t => {
+  const r = fullReply('codex');
+  const ids = ['gpt-5.4-mini', 'gpt-5.4', 'gpt-5.2', 'gpt-5', 'gpt-5.1', null];
+  const n = ids.length;
+  Object.assign(r.coverage, { primary: n, unique: n, repeated: 0 });
+  r.fields = ['600', null, '210', '0', '810'].map(sum => ({ n: sum === null ? 0 : n, sum }));
+  r.days[0].output = r.fields[2];
+  r.history.breakdown = ids.map((model, i) => {
+    const output = 60 - i * 10;
+    const fields = ['100', null, String(output), '0', String(100 + output)].map(sum => ({ n: Number(sum !== null), sum }));
+    return { ...group(r), records: 1, fields, model };
+  });
+  const { click, get, find } = await mount(t, { collection: localCollection, localHistory: () => r });
+  await click('stats-codex');
+  await click('stats-read');
+  assert.equal(get('overview-output').textContent, '810');
+  assert.equal(find('token-composition'), undefined);
+  assert.equal(find('flow-source-codex'), undefined);
+  assert.match(get('usage-flow').textContent, /其余 2 个模型23028.4%/);
+  assert.match(get('overview-models').textContent, /未识别模型/);
+  assert.equal(find('flow-model-4'), undefined);
+  await click('chart-cost');
+  assert.equal(find('usage-flow'), undefined);
+  assert.match(get('usage-charts').textContent, /暂无可核对的价格.*0 \/ 6 条/);
+  await click('chart-tokens');
+  assert.equal(get('overview-output').textContent, '810');
+});
+
 test('小于一万的量保持原样，临近一亿时舍入进位，刷新后不会残留旧精确值', async t => {
   const r = fullReply('kimi');
   const { click, get } = await mount(t, { collection: localCollection, localHistory: () => structuredClone(r) });
@@ -154,7 +182,7 @@ test('小于一万的量保持原样，临近一亿时舍入进位，刷新后�
   }
 });
 
-test('GPT 按每次输入分档，整日小时表与模型费用一致，无生成计时不补零', async t => {
+test('GPT 按每次输入分档，流向、小时图与模型费用一致，无生成计时不补零', async t => {
   const r = fullReply('codex');
   const model = 'gpt-6.3-astra';
   const parts = [
@@ -172,10 +200,24 @@ test('GPT 按每次输入分档，整日小时表与模型费用一致，无生�
   assert.equal(get('overview-cost').textContent, '$8.16');
   assert.equal(get('overview-speed').textContent, '—');
   assert.match(get('overview-models').textContent, /gpt-6\.3-astra.*\$8\.16.*缺生成计时/);
-  assert.match(get('overview-hourly').textContent, /峰值 00 时 · 40\.1万 Token.*23 时30\.2万/);
-  assertCompact(get('overview-hourly'), '30.2万', '302,000');
+  assert.equal(get('chart-flow').attrs['aria-pressed'], 'true');
+  assert.equal(get('usage-charts').all().some(el => el.attrs.id === 'chart-heat'), false);
+  assert.match(get('usage-flow').textContent, /本机汇总.*统计来源.*模型/);
+  assert.equal(get('token-composition').children.length, 2);
+  await click('chart-trend');
+  assert.match(get('overview-hourly').textContent, /峰值 00 时 · 40\.1万 Token/);
+  assert.doesNotMatch(get('overview-hourly').textContent, /逐时明细|热图/);
+  assert.ok(get('overview-hourly').all().some(el => el.attrs['aria-label']?.includes('23 时 · 302,000 Token')));
   assert.ok(get('overview-hourly').all().some(el => el.attrs['aria-label']?.includes('00 时 · 401,000 Token')));
   assert.match(get('overview-errors').textContent, /已核对 2 条.*额度耗尽2/);
+  await click('chart-cost');
+  assert.match(get('overview-hourly').textContent, /峰值 23 时 · \$/);
+  assert.equal(get('overview-hourly').all().filter(el => el.tagName === 'LI').length, 24);
+  await click('chart-flow');
+  assert.match(get('usage-flow').textContent, /Codex\$8\.16.*gpt-6\.3-astra\$8\.16/);
+  await click('chart-tokens');
+  assert.match(get('usage-flow').textContent, /70\.3万/);
+  assert.equal(get('overview-cost').textContent, '$8.16');
   const { validSnapshot } = await import('../../src/lib/local-stats.ts');
   for (const malformed of [{hour:24}, {long:true}, {records:3}, {values:['400001','0','1000','0','401000']}]) {
     const invalid = structuredClone(r);
@@ -210,7 +252,9 @@ test('正文用消息自身 Token 作分子，响应和正文同时可用时独�
   assert.equal(get('overview-speed').textContent,'150.0 tok/s');
   assert.match(get('overview-models').textContent,/150\.0 tok\/s计时 1\/1.*150\.0 tok\/s响应计时/);
   assert.match(get('event-coverage').textContent, /可测速 1 条/);
-  assert.match(get('overview-content').textContent,/Codex 正文.*60\.0 tok\/s/);
+  assert.equal(get('overview-results').all().some(el => el.attrs.id === 'overview-content'), false);
+  await click('model-0');
+  assert.match(get('overview-models').textContent,/正文计时 1 条.*均速 60\.0 tok\/s/);
   const {validSnapshot} = await import('../../src/lib/local-stats.ts');
   const aggregate = structuredClone(r);
   aggregate.history.breakdown[0].content.aggregateOnly = 1;
@@ -247,6 +291,9 @@ test('请求明细区分正文、逐响应、仅有首字和无计时，筛选�
   await click('stats-read');
   const table = () => root.all().find(e => e.attrs['aria-label'] === '请求计量明细').textContent;
   assert.match(get('event-coverage').textContent, /匹配 4 条 · 可测速 2 条 · 有首字计时 2 条/);
+  assert.doesNotMatch(get('event-coverage').textContent, /引擎计时/);
+  assert.ok(!get('event-timing').options.some(o => o.value === 'engine'));
+  assert.doesNotMatch(get('event-codex-note').textContent, /接入|终端|统计设置/);
   assert.match(table(), /60\.0 tok\/s正文计时.*150\.0 tok\/s首字 0\.70 s.*未测速首字 0\.20 s.*缺单次计时/);
   await change('event-timing','speed');
   assert.match(get('event-title').textContent, /2 条/);
@@ -278,7 +325,8 @@ test('Codex 同轮多响应标明计时范围，汇总样本不会算成可测�
   await click('stats-codex');
   await click('stats-read');
   assert.equal(get('overview-speed').textContent, '60.0 tok/s');
-  assert.match(get('overview-content').textContent, /计时 1 条，其中 1 条仅计入汇总/);
+  await click('model-0');
+  assert.match(get('overview-models').textContent, /正文计时 1 条.*其中 1 条仅计入汇总/);
   assert.match(get('event-coverage').textContent, /匹配 2 条 · 可测速 0 条 · 有首字计时 1 条/);
   const table = () => root.all().find(e => e.attrs['aria-label'] === '请求计量明细').textContent;
   assert.match(table(), /同轮多响应首字 0\.35 s.*同轮多响应/);
@@ -296,7 +344,7 @@ test('Codex 同轮多响应标明计时范围，汇总样本不会算成可测�
   }
 });
 
-test('概览只在点击后依次读取，精确汇总输出，失败来源的历史不重复计入', async t => {
+test('首次打开概览只批量读取一次，精确汇总输出，失败来源的历史不重复计入', async t => {
   let failCodex = false;
   const { calls, click, change, requests, find, get } = await mount(t, {
     collection: localCollection,
@@ -306,19 +354,19 @@ test('概览只在点击后依次读取，精确汇总输出，失败来源的�
     },
   }, { setItem() { assert.fail('不得持久化概览'); } });
   assert.ok(get('stats-overview'));
-  assert.equal(calls.length, 1);
-  assert.equal(find('overview-results'), undefined);
-  await click('stats-read');
-  assert.deepEqual(requests('localHistory').map(r => [r.source, r.id]), [
-    ['codex', 1], ['antigravity_app', 2], ['kimi', 3],
-  ]);
+  assert.deepEqual(calls.map(req => req.query), ['collection', 'localOverview']);
+  assert.equal(get('overview-results').attrs['data-sources'], '3');
+  assert.equal(get('settings-refresh').checked, true);
+  assert.deepEqual(requests('localOverview'), [{ command: 'read_dashboard', query: 'localOverview', id: 1 }]);
+  assert.equal(requests('localHistory').length, 0);
   assertCompact(get('overview-generated'), '180,143,985.09亿', '18,014,398,509,481,986');
   assert.match(get('overview-models').textContent, /未识别模型/);
-  assert.match(get('overview-results').textContent, /总量覆盖 0 \/ 3 个来源/);
-  assert.deepEqual(get('overview-model').options.map(o => o.textContent), ['所有模型', '未识别模型']);
-  await change('overview-model', '@unknown');
-  assertCompact(get('overview-generated'), '180,143,985.09亿', '18,014,398,509,481,986');
+  assert.doesNotMatch(get('overview-results').textContent, /总量覆盖|统计口径|计时显示有效条数|查看计时与费用说明/);
+  assert.match(get('overview-omitted').textContent, /Codex 1 份.*本次未计入/);
+  assert.deepEqual(get('overview-model').options.map(o => o.textContent), ['所有模型']);
   await change('overview-client', 'kimi');
+  assert.match(get('overview-omitted').textContent, /^Kimi Code 1 份日志/);
+  assert.doesNotMatch(get('overview-omitted').textContent, /Codex/);
   assertCompact(get('overview-generated'), '90,071,992.55亿', '9,007,199,254,740,993');
   assert.equal(find('overview-codex'), undefined);
   await change('overview-client', 'antigravity_app');
@@ -329,21 +377,50 @@ test('概览只在点击后依次读取，精确汇总输出，失败来源的�
   await click('overview-kimi');
   assert.equal(get('stats-result').attrs['data-scope'], 'all');
   await click('stats-read');
-  assert.equal(requests('localHistory')[3].source, 'kimi');
+  assert.equal(requests('localHistory')[0].source, 'kimi');
   await click('stats-home');
   assertCompact(get('overview-generated'), '180,143,985.09亿', '18,014,398,509,481,986');
   failCodex = true;
   await click('stats-read');
-  assert.equal(requests('localHistory').length, 7);
+  assert.equal(requests('localHistory').length, 1);
+  assert.equal(requests('localOverview').length, 2);
   assert.equal(requests('localSnapshot').length, 0);
   assertCompact(get('overview-generated'), '90,071,992.55亿', '9,007,199,254,740,993');
   assert.match(get('stats-overview').textContent, /Codex 本次读取失败/);
+  assert.equal(get('settings-refresh').checked, false);
   assert.doesNotMatch(get('stats-overview').textContent, /PRIVATE/);
   await click('overview-codex');
   assert.match(get('stats-result').textContent, /9,007,199,254,740,993/);
   await click('stats-clear');
   await change('stats-client', 'overview');
   assert.equal(find('overview-results'), undefined);
+});
+
+test('概览与来源页按系列和档位排列模型，隐藏项仍计量且流向图不能选中', async t => {
+  const r = fullReply('codex', '100');
+  r.fields = ['10', '4', '100', '0', '110'].map(sum => ({ n: 1, sum }));
+  r.history.breakdown = [{ ...group(r), model: 'gpt-6.2-astra' }];
+  r.history.errors = [
+    null, 'gpt-6.2-sol', 'gemini-4-carbon-low', 'gemini-4-neon-high', 'gemini-4-carbon-high',
+    'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-3.8-flash-high', 'requested-gemini-3.8-flash-high',
+    'gpt-6.1-sol', 'requested-gpt-6.1-sol', 'requested-gpt-6.2-astra',
+  ].map(model => ({ date: r.days[0].date, model, records: 1, kind: 'other' }));
+  const { click, get, find } = await mount(t, { collection: localCollection, localHistory: () => r });
+  await click('stats-codex');
+  await click('stats-read');
+  const check = () => {
+    assert.deepEqual(get('overview-model').options.map(o => o.textContent), [
+      '所有模型', 'gpt-6.2-sol', 'Gemini Neon (XHigh)', 'Gemini Neon (High)', 'Gemini Neon (Medium)',
+      'Gemini Carbon (High)', 'Gemini Carbon (Low)',
+    ]);
+    assert.equal(get('overview-output').textContent, '110');
+    assert.match(get('overview-models').textContent, /gpt-6\.2-astra/);
+    assert.match(get('usage-flow').textContent, /gpt-6\.2-astra/);
+    assert.equal(find('flow-model-0'), undefined);
+  };
+  check();
+  await click('stats-home');
+  check();
 });
 
 test('同型号只列一次，跨来源筛选汇总、趋势、明细和错误，切换来源和重读时校正选择', async t => {
@@ -369,9 +446,25 @@ test('同型号只列一次，跨来源筛选汇总、趋势、明细和错误�
   }
   const { get, find, click, change, requests } = await mount(t, { collection: localCollection, localHistory: snapshot });
   const options = () => get('overview-model').options.map(o => o.textContent);
-  await click('stats-read');
   assert.deepEqual(options().sort(), ['所有模型', shared, 'o3', shared + ' · 请求型号'].sort());
-  await change('overview-model', shared);
+  await click('chart-flow');
+  assert.match(get('flow-model-0').textContent, /gpt-6\.3-astra324/);
+  const paths = () => get('usage-flow').all().filter(el => el.attrs['vector-effect'] === 'non-scaling-stroke');
+  assert.equal(paths().length, 6);
+  assert.match(get('flow-model-0').attrs.title, /Codex 210 Token.*Kimi Code 114 Token/);
+  await click('flow-source-codex');
+  assert.equal(get('overview-output').textContent, '210');
+  assert.equal(get('flow-source-codex').attrs['aria-pressed'], 'true');
+  assert.equal(paths().length, 2);
+  await click('flow-source-codex');
+  assert.equal(get('overview-output').textContent, '638');
+  await click('flow-model-0');
+  assert.equal(get('flow-model-0').attrs['aria-pressed'], 'true');
+  await click('flow-model-0');
+  assert.equal(get('overview-output').textContent, '638');
+  await click('flow-model-0');
+  assert.equal(get('overview-output').textContent, '324');
+  await click('chart-trend');
   assert.equal(get('overview-output').textContent, '324');
   assert.match(get('overview-hourly').textContent, /08 时 · 324 Token/);
   assert.match(get('overview-errors').textContent, /已核对 2 条/);
@@ -395,7 +488,7 @@ test('同型号只列一次，跨来源筛选汇总、趋势、明细和错误�
   await change('overview-client', 'kimi');
   assert.deepEqual(options(), ['所有模型', shared]);
   assert.equal(get('overview-output').textContent, '114');
-  assert.equal(requests('localHistory').length, 3);
+  assert.equal(requests('localOverview').length, 1);
   await change('overview-client', '');
   await change('overview-model', shared);
   renamed = true;
@@ -417,50 +510,240 @@ test('模型排行仅按 Codex 完整分母展示缓存命中，系列不充当�
   assert.match(get('overview-models').textContent, /gpt-5\.3 系列.*44\.4%/);
 });
 
-test('前台刷新需先主动开启并读取，失焦与对话框暂停，清空后停止', async t => {
-  const { doc, requests, click, tick, change } = await mount(t, {
+test('概览默认每分钟刷新，失焦、隐藏、单来源和对话框暂停，手动关闭和清空后停止', async t => {
+  const { doc, requests, click, tick, change, get, hidden } = await mount(t, {
     collection: localCollection, localHistory: req => fullReply(req.source),
   });
   let focused = true;
   let modal = false;
   doc.hasFocus = () => focused;
   doc.querySelector = () => modal ? {} : null;
-  const scans = () => requests('localHistory').length;
-  await change('settings-refresh', true);
-  await tick(60_000);
-  assert.equal(scans(), 0);
-  await click('stats-read');
+  const scans = () => requests('localOverview').length;
+  assert.equal(get('settings-refresh').checked, true);
+  await tick(59_999);
+  assert.equal(scans(), 1);
+  await tick(1);
+  assert.equal(scans(), 2);
   focused = false;
   await tick(60_000);
   focused = true;
   modal = true;
   await tick(60_000);
-  assert.equal(scans(), 3);
   modal = false;
+  await hidden(true);
   await tick(60_000);
-  assert.equal(scans(), 6);
-  assert.deepEqual(requests('localHistory').slice(3).map(r => r.source), ['codex', 'antigravity_app', 'kimi']);
+  await hidden(false);
+  await click('stats-kimi');
+  await tick(60_000);
+  await click('stats-home');
+  await change('settings-refresh', false);
+  await tick(60_000);
+  assert.equal(scans(), 2);
+  await change('settings-refresh', true);
+  await tick(60_000);
+  assert.deepEqual(requests('localOverview').map(r => r.id), [1, 2, 3]);
   await click('stats-clear');
+  assert.equal(get('settings-refresh').checked, false);
+  await hidden(true);
+  await hidden(false);
   await tick(60_000);
-  assert.equal(scans(), 6);
+  assert.equal(scans(), 3);
+  assert.deepEqual(requests('localClear'), [{ command: 'read_dashboard', query: 'localClear' }]);
 });
 
-test('概览取消第二个来源时丢弃未完成批次和迟到结果，不再请求第三个来源', async t => {
+test('窗口隐藏时延后启动读取，首次可见只读一次，未完成前不发起下一批', async t => {
+  let finish;
+  const { requests, hidden, tick, get } = await mount(t, {
+    collection: localCollection, initiallyHidden: true,
+    localOverview: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await tick(120_000);
+  assert.equal(requests('localOverview').length, 0);
+  await hidden(false);
+  await hidden(false);
+  await tick(120_000);
+  assert.equal(requests('localOverview').length, 1);
+  assert.equal(requests('localCancel').length, 0);
+  assert.ok(get('stats-cancel'));
+  await act(async () => finish({ codex: fullReply('codex'), antigravity_app: fullReply('antigravity_app'), kimi: fullReply('kimi') }));
+  await hidden(true);
+  await hidden(false);
+  assert.equal(requests('localOverview').length, 1);
+  assert.equal(get('overview-results').attrs['data-sources'], '3');
+});
+
+test('启动预览标明上次读取时间，按来源更新且不向菜单提交暂时数据', async t => {
+  let finish;
+  const { requests, get, click, tick } = await mount(t, {
+    collection: localCollection, nativePrices: { status: 'ok', revision: null, entries: [] },
+    localCached: { codex: fullReply('codex', '21'), antigravity_app: null, kimi: fullReply('kimi', '9') },
+    localProgress: { codex: fullReply('codex', '42'), antigravity_app: null, kimi: null },
+    localOverview: () => new Promise(resolve => { finish = resolve; }),
+  });
+  assert.equal(requests('localCached').length, 1);
+  assert.equal(requests('localOverview').length, 1);
+  assert.match(get('stats-content').textContent, /上次统计 .*08:00.*正在更新 0 \/ 3/);
+  assert.match(get('overview-results').textContent, /2025-01-01 Token 总量/);
+  assert.doesNotMatch(get('overview-results').textContent, /已检查|今日 Token 总量/);
+  assert.equal(get('overview-generated').textContent, '30');
+  await tick(149);
+  assert.equal(requests('localProgress').length, 0);
+  await tick(1);
+  assert.deepEqual(requests('localProgress'), [{ command: 'read_dashboard', query: 'localProgress', id: 1 }]);
+  assert.match(get('stats-content').textContent, /正在更新 1 \/ 3/);
+  assert.equal(get('overview-generated').textContent, '51');
+  assert.ok(requests('localMenu').every(req => req.sources === 0));
+  await act(async () => finish({ codex: fullReply('codex', '56'), antigravity_app: fullReply('antigravity_app'), kimi: null }));
+  assert.match(get('stats-overview').textContent, /Kimi Code 本次读取失败/);
+  assert.doesNotMatch(get('stats-content').textContent, /上次统计|正在更新/);
+  assert.equal(get('overview-generated').textContent, '56');
+  assert.match(get('overview-results').textContent, /今日 Token 总量/);
+  await tick(500);
+  assert.equal(requests('localProgress').length, 1);
+  await click('stats-read');
+  assert.equal(requests('localCached').length, 1);
+  await click('stats-cancel');
+});
+
+test('先完成的来源不被迟到的启动缓存覆盖，窗口隐藏丢弃预览并停止轮询', async t => {
+  let cached, finish, late;
+  let polls = 0;
+  const { get, find, requests, tick, hidden } = await mount(t, {
+    collection: localCollection, nativePrices: { status: 'ok', revision: null, entries: [] },
+    localCached: () => new Promise(resolve => { cached = resolve; }),
+    localProgress: () => polls++ ? new Promise(resolve => { late = resolve; })
+      : { codex: fullReply('codex', '24'), antigravity_app: null, kimi: null },
+    localOverview: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await tick(150);
+  assert.equal(get('overview-generated').textContent, '24');
+  await act(async () => cached({ codex: fullReply('codex', '8'), antigravity_app: null, kimi: fullReply('kimi', '2') }));
+  assert.equal(get('overview-generated').textContent, '26');
+  await tick(150);
+  await tick(2000);
+  assert.equal(requests('localProgress').length, 2);
+  await hidden(true);
+  assert.equal(find('overview-results'), undefined);
+  await act(async () => {
+    const stale = { codex: null, antigravity_app: null, kimi: fullReply('kimi') };
+    late(stale);
+    finish(stale);
+  });
+  await hidden(false);
+  await tick(60_000);
+  assert.equal(requests('localProgress').length, 2);
+  assert.equal(requests('localCached').length, 1);
+  assert.equal(find('overview-results'), undefined);
+});
+
+test('清空失败时移除窗口统计并保留重试入口，成功不会重启自动读取', async t => {
+  let clears = 0;
+  const { click, get, find, requests, tick } = await mount(t, {
+    collection: localCollection, nativePrices: { status: 'ok', revision: null, entries: [] },
+    localHistory: req => fullReply(req.source), localClear: () => ++clears === 2,
+  });
+  const dialog = get('stats-preferences');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  await click('stats-settings');
+  await click('settings-clear');
+  assert.equal(dialog.open, false);
+  assert.equal(find('overview-results'), undefined);
+  assert.match(get('stats-content').textContent, /本机缓存未能清除/);
+  await click('stats-clear');
+  assert.equal(find('stats-clear'), undefined);
+  assert.match(get('stats-content').textContent, /已清空统计和本机缓存/);
+  assert.doesNotMatch(get('stats-content').textContent, /本机缓存未能清除/);
+  await tick(60_000);
+  assert.equal(requests('localClear').length, 2);
+  assert.equal(requests('localOverview').length, 1);
+});
+
+test('打开统计设置可清空缓存，不发起计时接入或轮询', async t => {
+  const { get, requests, click, tick } = await mount(t, { collection: localCollection });
+  const dialog = get('stats-preferences');
+  dialog.showModal = () => { dialog.open = true; };
+  await click('stats-settings');
+  assert.doesNotMatch(dialog.textContent, /接入命令|Codex 引擎计时/);
+  await tick(6000);
+  assert.equal(requests('localTiming').length, 0);
+  assert.equal(requests('localHistory').length, 0);
+  assert.equal(requests('localOverview').length, 1);
+});
+
+test('概览取消整批读取，丢弃所有来源的迟到结果', async t => {
   let resolve;
   const { click, find, requests, get } = await mount(t, {
-    collection: localCollection,
-    localHistory: ({ source }) => source === 'codex' ? fullReply(source) : new Promise(done => { resolve = done; }),
+    collection: localCollection, localOverview: () => new Promise(done => { resolve = done; }),
   });
-  await click('stats-read');
-  assert.equal(requests('localHistory').length, 2);
+  assert.equal(requests('localOverview').length, 1);
   assert.ok(get('stats-cancel'));
   await click('stats-cancel');
-  await act(async () => { resolve(fullReply('antigravity_app')); });
-  assert.equal(requests('localHistory').length, 2);
-  assert.deepEqual(requests('localCancel').map(r => r.id), [2]);
+  assert.equal(get('settings-refresh').checked, false);
+  await act(async () => { resolve({ codex: fullReply('codex'), antigravity_app: null, kimi: fullReply('kimi') }); });
+  assert.equal(requests('localOverview').length, 1);
+  assert.deepEqual(requests('localCancel').map(r => r.id), [1]);
   assert.equal(find('overview-results'), undefined);
   await click('stats-codex');
   assert.equal(find('stats-result'), undefined);
+});
+
+test('隐藏窗口的菜单刷新读取全部来源，保持当前页面和价格草稿，不创建后台定时器', async t => {
+  const { click, change, doc, get, hidden, requests, tick } = await mount(t, {
+    collection: localCollection, nativePrices: { status: 'ok', revision: null, entries: [] },
+    localHistory: ({ source }) => {
+      const r = fullReply(source, '20');
+      if (source === 'codex') {
+        r.fields = ['5', '0', '20', '0', '25'].map(sum => ({ n: 1, sum }));
+        r.history.breakdown = [{ ...group(r), model: 'gpt-5.4-mini' }];
+      }
+      return r;
+    },
+  });
+  await click('stats-kimi');
+  await click('price-manager-open');
+  await change('price-output', '345');
+  const draft = get('price-output');
+  await hidden(true);
+  await act(async () => { doc.emit('aum-menu-refresh', doc, 42); });
+  assert.deepEqual(requests('localOverview'), [
+    { command: 'read_dashboard', query: 'localOverview', id: 1 },
+    { command: 'read_dashboard', query: 'localOverview', id: 2, menuTicket: 42 },
+  ]);
+  assert.equal(requests('localHistory').length, 0);
+  assert.equal(requests('localMenu').at(-1).output, '25');
+  assert.equal(requests('localMenu').at(-1).busy, false);
+  assert.equal(get('stats-kimi').attrs['aria-current'], 'page');
+  assert.equal(get('stats-result').attrs['data-client'], 'kimi');
+  assert.equal(get('price-output'), draft);
+  assert.equal(draft.value, '345');
+  assert.equal(doc.hidden, true);
+  await tick(120_000);
+  assert.equal(requests('localOverview').length, 2);
+});
+
+test('菜单手动刷新不被窗口隐藏中断，重复点击互斥，取消后不提交在途结果', async t => {
+  let finish;
+  const { doc, find, requests, hidden } = await mount(t, {
+    collection: localCollection, initiallyHidden: true, nativePrices: { status: 'invalid' },
+    localOverview: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await act(async () => { doc.emit('aum-menu-refresh', doc, 0); });
+  assert.equal(requests('localOverview').length, 0);
+  await act(async () => { doc.emit('aum-menu-refresh', doc, 7); });
+  await hidden(false);
+  await hidden(true);
+  await act(async () => { doc.emit('aum-menu-refresh', doc, 8); });
+  assert.equal(requests('localOverview').length, 1);
+  assert.equal(requests('localCached').length, 0);
+  assert.equal(requests('localProgress').length, 0);
+  assert.equal(requests('localCancel').length, 0);
+  assert.equal(requests('localMenu').at(-1).busy, true);
+  await act(async () => { doc.emit('aum-menu-cancel'); });
+  assert.deepEqual(requests('localCancel').map(r => r.id), [1]);
+  await act(async () => { finish({ codex: null, antigravity_app: null, kimi: fullReply('kimi') }); });
+  assert.equal(requests('localMenu').at(-1).busy, false);
+  assert.equal(find('overview-results'), undefined);
 });
 
 test('概览按 UTC+8 过滤日期，有输出零值和日期缺失时保持精确，速度按相同计时范围的列相除', async t => {
@@ -523,13 +806,13 @@ test('概览拒绝未经核对的字段分组、不安全的模型标签、重�
   assert.equal(validSnapshot(report, 'kimi', 'all'), false);
 });
 
-test('本机统计默认逐来源读取全部历史，无抽样或时间参数，精确展示超大计数和读取缺口', async t => {
+test('首次汇总后可逐来源重读全部历史，无抽样或时间参数，精确展示超大计数和读取缺口', async t => {
   const { root, click, get, requests, calls } = await mount(t, {
     collection: localCollection, localHistory: req => fullReply(req.source),
   }, { setItem() { assert.fail('不能保存个人历史'); } });
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(req => req.query), ['collection', 'localOverview']);
   await click('stats-kimi');
-  assert.match(root.textContent, /主代理和子代理的全部日志/);
+  assert.match(root.textContent, /主代理与子代理/);
   await click('stats-read');
   assert.equal(get('stats-result').attrs['data-scope'], 'all');
   assert.match(get('stats-result').textContent, /主代理与子代理/);
@@ -548,8 +831,8 @@ test('本机统计默认逐来源读取全部历史，无抽样或时间参数�
   assert.match(get('stats-result').textContent, /子代理文件10子代理独立记录1.*分叉会话文件3分叉独立记录0/);
   assert.match(get('stats-result').textContent, /为空或归属不明的文件1(?!\d)/);
   assert.deepEqual(requests('localHistory'), [
-    { command: 'read_dashboard', query: 'localHistory', id: 1, source: 'kimi' },
-    { command: 'read_dashboard', query: 'localHistory', id: 2, source: 'codex' },
+    { command: 'read_dashboard', query: 'localHistory', id: 2, source: 'kimi' },
+    { command: 'read_dashboard', query: 'localHistory', id: 3, source: 'codex' },
   ]);
   assert.equal(requests('localSnapshot').length, 0);
 });
@@ -602,7 +885,8 @@ test('历史结构错误时保留旧结果，不回退到抽样', async t => {
 test('全量读取允许丢失焦点，手动取消或隐藏后不接受迟到结果', async t => {
   const pending = [];
   const { click, get, find, hidden, requests } = await mount(t, {
-    collection: localCollection, localHistory: () => new Promise(resolve => pending.push(resolve)),
+    collection: localCollection, localOverview: { codex: null, antigravity_app: null, kimi: null },
+    localHistory: () => new Promise(resolve => pending.push(resolve)),
   });
   await click('stats-kimi');
   await click('stats-read');
@@ -618,7 +902,7 @@ test('全量读取允许丢失焦点，手动取消或隐藏后不接受迟到�
   await act(async () => { pending[1](fullReply()); });
   await hidden(false);
   assert.equal(find('stats-result'), undefined);
-  assert.deepEqual(requests('localCancel').map(req => req.id), [1, 2]);
+  assert.deepEqual(requests('localCancel').map(req => req.id), [2, 3]);
   assert.equal(requests('localHistory').length, 2);
 });
 
@@ -666,21 +950,24 @@ test('Antigravity App 区分原生步骤和响应计量，缺少明确计量时�
   assert.doesNotMatch(get('stats-result').textContent, /按会话与步骤去重/);
 });
 
-test('候选主窗口只在手动读取时请求固定来源，切换与清空不启动读取或持久化', async t => {
+test('候选主窗口启动读取后复用三来源结果，切换和清空不再读取或持久化', async t => {
   const { calls, click, find, get, requests } = await mount(t, {
     collection: localCollection, localHistory: req => fullReply(req.source),
   }, { setItem() { assert.fail('不能保存本机统计'); } });
-  assert.deepEqual(calls, [{ command: 'read_dashboard', query: 'collection' }]);
+  assert.deepEqual(calls, [{ command: 'read_dashboard', query: 'collection' },
+    { command: 'read_dashboard', query: 'localOverview', id: 1 }]);
   assert.ok(get('local-stats'));
   assert.equal(find('stats-result'), undefined);
   await click('stats-kimi');
+  assert.equal(requests('localHistory').length, 0);
+  assert.match(get('stats-result').textContent, /9,007,199,254,740,993/);
   await click('stats-read');
-  assert.deepEqual(requests('localHistory'), [{ command: 'read_dashboard', query: 'localHistory', source: 'kimi', id: 1 }]);
+  assert.deepEqual(requests('localHistory'), [{ command: 'read_dashboard', query: 'localHistory', source: 'kimi', id: 2 }]);
   assert.match(get('stats-result').textContent, /9,007,199,254,740,993/);
   assert.match(get('stats-result').textContent, /缓存读取10/);
   assert.match(get('stats-result').textContent, /缓存写入0—/);
   await click('stats-antigravity_app');
-  assert.equal(find('stats-result'), undefined);
+  assert.match(get('stats-result').textContent, /未发现可用的计量字段/);
   await click('stats-read');
   assert.match(get('stats-result').textContent, /未发现可用的计量字段/);
   assert.doesNotMatch(get('stats-result').textContent, /9,007|每日输出/);
@@ -690,6 +977,7 @@ test('候选主窗口只在手动读取时请求固定来源，切换与清空�
   await click('stats-antigravity_app');
   assert.equal(find('stats-result'), undefined);
   assert.deepEqual(requests('localHistory').map(r => r.source), ['kimi', 'antigravity_app']);
+  assert.equal(requests('localOverview').length, 1);
   assert.equal(requests('localSnapshot').length, 0);
   assert.ok(calls.every(req => req.command === 'read_dashboard'));
 });
@@ -697,11 +985,10 @@ test('候选主窗口只在手动读取时请求固定来源，切换与清空�
 test('重新读取时取消或隐藏窗口，迟到的全量结果不会覆盖上次成功的统计', async t => {
   let finish;
   const { click, get, hidden, requests } = await mount(t, {
-    collection: localCollection, localHistory: ({ id }) => id === 1 ? fullReply('kimi', '321')
+    collection: localCollection, localHistory: ({ source, id }) => id === 1 ? fullReply(source, '321')
       : new Promise(resolve => { finish = resolve; }),
   });
   await click('stats-kimi');
-  await click('stats-read');
   await click('stats-read');
   await click('stats-cancel');
   await act(async () => { finish(fullReply('kimi', '999')); });
@@ -711,7 +998,7 @@ test('重新读取时取消或隐藏窗口，迟到的全量结果不会覆盖�
   await act(async () => { finish(fullReply('kimi', '999')); });
   await hidden(false);
   assert.deepEqual(requests('localCancel').map(req => req.id), [2, 3]);
-  assert.equal(requests('localHistory').length, 3);
+  assert.equal(requests('localHistory').length, 2);
   assert.equal(get('overview-generated').textContent, '321');
 });
 
@@ -803,7 +1090,8 @@ async function mount(t, data = structuredClone(fixture.ready), localStorage) {
   const doc = new Element('#document', null, 9);
   const root = new Element('div', doc);
   Object.assign(doc, {
-    oninput: null, hidden: false, getElementById: () => root,
+    oninput: null, hidden: data.initiallyHidden ?? false, getElementById: () => root,
+    hasFocus: () => true, querySelector: () => null,
     createElement: name => new Element(name, doc),
     createElementNS: (ns, name) => Object.assign(new Element(name, doc), { namespaceURI: ns }),
     createTextNode: nodeValue => Object.assign(new Element('#text', doc, 3), { nodeValue }),
@@ -814,6 +1102,12 @@ async function mount(t, data = structuredClone(fixture.ready), localStorage) {
     if (command === 'read_sample_preview') return data.preview;
     if (!request?.query) return { mode: request?.mode, status: 'notInitialized' };
     const reply = data[request.query];
+    if (request.query === 'localOverview' && !reply && data.localHistory) {
+      return Object.fromEntries(await Promise.all(['codex', 'antigravity_app', 'kimi'].map(async source => {
+        try { return [source, await data.localHistory({ source, id: request.id })]; }
+        catch { return [source, null]; }
+      })));
+    }
     if (typeof reply === 'function') return reply(request);
     if (typeof reply === 'string') throw reply;
     if (request.query !== 'history') return structuredClone(reply);
@@ -1421,14 +1715,15 @@ test('候选窗口固定三个来源，设置、导航、筛选和价格均无 I
   }
   checkSources();
   for (let i = 0; i < 2; i++) {
-    await click('stats-read');
+    if (i) await click('stats-read');
     checkSources();
     assert.deepEqual(options('overview-client'), ['', ...sources]);
     assert.deepEqual(get('stats-overview').all().filter(el => el.attrs.class === 'overview-source')
       .map(el => el.attrs['data-client']), sources);
     assert.ok(get('stats-period').options.find(o => o.value === 'today')?.selected);
   }
-  assert.deepEqual(requests('localHistory').map(r => r.source), [...sources, ...sources]);
+  assert.deepEqual(requests('localOverview').map(r => r.id), [1, 2]);
+  assert.equal(requests('localHistory').length, 0);
   assert.equal(requests('localSnapshot').length, 0);
   const priceButton = get('price-manager-open');
   assert.equal(priceButton.textContent, '');
@@ -1497,4 +1792,124 @@ test('原生模型、今日总量、参考费用、分项和事件明细用同�
   for (const change of [{atMs:0},{model:'private'},{raw:'private'},{values:['0','0','1',null,null]},{firstMs:'5'},{multiResponseTurn:true}]) {
     assert.equal(validSnapshot({...r,history:{...r.history,events:[{...event,...change}]}},r.source,'all'),false);
   }
+});
+
+test('响应估算单独汇总，短响应仅参与均速，估算不回填首字，明细按请求去重', async t => {
+  const r = fullReply('codex');
+  const model = 'gpt-6.3-astra';
+  Object.assign(r.coverage, { primary: 3, unique: 3, repeated: 0 });
+  r.fields = ['900', '0', '600', '100', '1500'].map(sum => ({ n: 3, sum }));
+  r.days[0].output = r.fields[2];
+  const content = { tokens: '120', ms: '2000' };
+  const event = { model, generationMs: null, firstMs: null };
+  r.history.events = [
+    { ...event, atMs: r.asOfMs, values: ['300', '0', '100', '0', '400'],
+      estimate: { ms: '500', speedTenths: '2000' } },
+    { ...event, atMs: r.asOfMs - 1000, values: ['300', '0', '300', '100', '600'],
+      estimate: { ms: '3000', speedTenths: '1000' }, content, generationMs: '4000' },
+    { ...event, atMs: r.asOfMs - 2000, values: ['300', '0', '200', '0', '500'] },
+  ];
+  r.history.breakdown = [{ ...group(r), model, firstCount: 0, firstMs: null,
+    timed: 1, timedOutput: '300', generationMs: '4000', peakTenths: '750',
+    content: { ...content, timed: 1, aggregateOnly: 0, peakTenths: '600' },
+    estimate: { timed: 2, tokens: '400', ms: '3500', peakTenths: '1000' } }];
+  const kimi = fullReply('kimi', '100');
+  Object.assign(kimi.history.breakdown[0], { timed: 1, timedOutput: '100', generationMs: '1000',
+    peakTenths: '1000', firstCount: 0, firstMs: null });
+  const { click, get, change, root, requests } = await mount(t, { collection: localCollection,
+    localHistory: ({ source }) => source === 'codex' ? r : source === 'kimi' ? kimi : fullReply(source) });
+  assert.equal(get('overview-speed').textContent, '114.3 tok/s');
+  assert.doesNotMatch(root.textContent, /Codex 含首字等待|计时显示有效条数|每个来源保留最近|只在本次窗口中保留统计|可从菜单栏手动刷新|概览前台每分钟刷新/);
+  assert.equal(get('model-0').textContent, model);
+  assert.equal(get('model-0').attrs['aria-expanded'], 'false');
+  assert.match(get('overview-estimate').textContent, /响应估算114\.3 tok\/s计时 2\/3.*100\.0 tok\/s长响应峰值/);
+  await click('stats-codex');
+  assert.equal(get('overview-speed').textContent, '114.3 tok/s');
+  assert.equal(get('overview-peak').textContent, '100.0 tok/s');
+  assert.doesNotMatch(get('overview-results').textContent, /引擎|接入命令/);
+  assert.match(get('overview-models').textContent, /平均首字.*响应估算/);
+  assert.match(get('overview-models').textContent, /114\.3 tok\/s响应估算 2\/3.*100\.0 tok\/s长响应峰值/);
+  await click('model-0');
+  assert.equal(get('model-0').attrs['aria-expanded'], 'true');
+  assert.match(get('overview-models').textContent, /正文计时 1 条.*均速 60\.0 tok\/s/);
+  assert.match(get('overview-models').textContent, /响应估算 2 条.*包含推理和首字等待.*响应计时均速 75\.0 tok\/s/);
+  assert.match(get('stats-result').textContent, /Codex 响应估算 114\.3 tok\/s.*覆盖 2 \/ 3 条/);
+  assert.match(get('event-coverage').textContent, /匹配 3 条 · 可测速 2 条 · 有首字计时 0 条.*响应估算 2 \/ 3 条/);
+  const table = () => root.all().find(e => e.attrs['aria-label'] === '请求计量明细').textContent;
+  assert.match(table(), /200\.0 tok\/s响应估算.*100\.0 tok\/s响应估算.*响应 75\.0 tok\/s正文 60\.0 tok\/s/);
+  for (const [key, count] of [['estimate', 2], ['speed', 2], ['first', 0], ['none', 1]]) {
+    await change('event-timing', key);
+    assert.equal(get('event-title').textContent, '请求明细 ' + count + ' 条');
+  }
+  assert.match(table(), /缺单次计时/);
+  assert.equal(get('overview-output').textContent, '1,500');
+  assert.equal(requests('localOverview').length, 1);
+});
+
+test('仅短响应有响应估算时不回填峰值，汇总按日期和型号筛选且独立于明细上限', async () => {
+  const { summarize, speed } = await import('../../src/features/dashboard/stats-summary.ts');
+  const snapshot = fullReply('codex');
+  const bucket = (date, model, tokens, ms, peakTenths) => ({
+    ...group(snapshot), date, model, estimate: { timed: 1, tokens, ms, peakTenths },
+  });
+  const base = 'gpt-6.3-astra';
+  snapshot.history.breakdown = [
+    bucket('2025-01-01', base, '100', '500', null),
+    bucket('2024-12-31', base, '200', '2000', '1000'),
+    bucket('2024-12-30', 'gpt-5.4-mini', '600', '1000', '6000'),
+  ];
+  snapshot.history.events = [];
+  const summary = (period, model) => summarize({ codex: { snapshot, limit: 'all' } }, [], { period, model, start: '', end: '' });
+  const today = summary('today');
+  assert.equal(speed(today.combined.estimate), '200.0');
+  assert.equal(today.combined.estimate.peak, null);
+  assert.equal(today.rankings[0].estimate.peak, null);
+  assert.equal(today.combined.timed, 0);
+  assert.equal(today.combined.firstCount, 0);
+  const model = summary('all', base);
+  assert.equal(speed(model.sources.codex.estimate), '120.0');
+  assert.equal(model.sources.codex.estimate.peak, 1000n);
+  assert.equal(summary('all').combined.estimate.peak, 6000n);
+});
+
+test('同轮多响应可逐条匹配响应估算，Codex 刷新失败时不隐藏其他来源的请求', async t => {
+  const codex = fullReply('codex');
+  const model = 'gpt-6.3-astra';
+  const values = ['300', '0', '100', '20', '400'];
+  codex.fields = values.map(sum => ({ n: 2, sum: String(2 * Number(sum)) }));
+  codex.days[0].output = codex.fields[2];
+  Object.assign(codex.coverage, { primary: 2, unique: 2, repeated: 0 });
+  const estimate = { ms: '500', speedTenths: '2000' };
+  const common = { model, values, generationMs: null, firstMs: null, multiResponseTurn: true };
+  codex.history.events = [
+    { ...common, estimate, atMs: codex.asOfMs },
+    { ...common, atMs: codex.asOfMs - 1000 },
+  ];
+  codex.history.breakdown = [{ ...group(codex), model, firstCount: 0, firstMs: null, peakTenths: null,
+    estimate: { ms: estimate.ms, timed: 1, tokens: '100', peakTenths: null } }];
+  const kimi = fullReply('kimi', '21');
+  kimi.history.events = [{ model: null, values: kimi.fields.map(f => f.sum),
+    atMs: kimi.asOfMs, generationMs: null, firstMs: null }];
+  const batch = { codex, kimi, antigravity_app: fullReply('antigravity_app') };
+  const { click, change, get, find, root } = await mount(t, { collection: localCollection, localOverview: () => batch });
+  const table = () => root.all().find(e => e.attrs['aria-label'] === '请求计量明细').textContent;
+  await click('stats-read');
+  assert.equal(get('overview-speed').textContent, '200.0 tok/s');
+  assert.equal(get('overview-peak').textContent, '—');
+  assert.match(get('overview-models').textContent, /响应估算 1\/2—长响应峰值/);
+  assert.match(get('event-coverage').textContent, /匹配 3 条 · 可测速 1 条 · 有首字计时 0 条.*响应估算 1 \/ 2 条/);
+  assert.match(table(), /同轮多响应/);
+  await change('event-timing', 'estimate');
+  assert.match(table(), /200\.0 tok\/s响应估算/);
+  assert.doesNotMatch(table(), /同轮多响应|Kimi Code/);
+  batch.codex = null;
+  await click('stats-read');
+  assert.equal(find('overview-estimate'), undefined);
+  assert.ok(!get('event-timing').options.some(o => o.value === 'estimate'));
+  assert.match(table(), /Kimi Code/);
+  assert.doesNotMatch(table(), /响应估算/);
+  batch.codex = codex;
+  await click('stats-read');
+  assert.match(table(), /响应估算/);
+  assert.doesNotMatch(table(), /同轮多响应|Kimi Code/);
 });

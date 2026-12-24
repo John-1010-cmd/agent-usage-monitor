@@ -64,7 +64,8 @@ function modelGroups(readings: Readings, prices: PriceBook) {
     if (!key.startsWith("antigravity_ide/")) add(key.slice(key.indexOf("/") + 1), "已调整");
   }
   for (const model of priceModels) {
-    add(model, model.startsWith("gemini-") ? "Gemini" : model.startsWith("kimi-") ? "Kimi" : "GPT 与 Codex");
+    add(model, model.startsWith("gemini-") ? "Gemini" : model.startsWith("claude-") ? "Claude"
+      : model.startsWith("kimi-") ? "Kimi" : "GPT 与 Codex");
   }
   return groups;
 }
@@ -115,7 +116,7 @@ function Editor({ store, scope, model }: { store: Store; scope: PriceScope; mode
   const price = priceFor(prices, scope, model);
   const disabled = rule === null || (rule === undefined && overrideFor(prices, "all", model) === null);
   const status = disabled ? "已停用估价" : !price ? "未定价"
-    : price.origin === "powertools" ? "Powertools 参考价 · 仅 Antigravity"
+    : price.origin === "powertools" ? "Powertools 参考价 · 仅 Antigravity App"
     : price.origin === "openai" ? "OpenAI API 标准参考价"
     : scope === "all" || rule === undefined ? "通用自定义价" : "来源自定义价";
   const [draft, setDraft] = useState<Partial<Record<keyof Rates, string>>>({});

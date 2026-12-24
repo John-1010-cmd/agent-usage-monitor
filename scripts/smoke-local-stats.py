@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import runpy
 import sys
+import time
 
 from alpha_macos import isolated
 
@@ -35,7 +36,7 @@ def fixtures(run):
                       'output': output, 'inputCacheCreation': output // 2}},
     } for day, output in enumerate([57, 109, 72, 140, 86, 173, 100])]
     write('.kimi-code/sessions/wm_demo/session_A/agents/main/wire.jsonl',
-          {'type': 'note', 'content': 'x' * (2 * 1024 * 1024)},
+          {'type': 'note', 'content': 'PRIVATE-NOTE-SENTINEL' + 'x' * (2 * 1024 * 1024)},
           *([{'type': 'note'}] * 513), *steps, steps[-1],
           {'type': 'subagent.spawned', 'parentAgentId': 'main', 'subagentId': 'worker'})
     write('.kimi-code/sessions/wm_demo/session_A/agents/worker/wire.jsonl',
@@ -71,10 +72,43 @@ def fixtures(run):
     planner = {'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'source': 'MODEL',
                'created_at': now.isoformat(), 'step_index': 0, 'model': 'gemini-4-neon-xhigh',
                'input_tokens': 17, 'cache_read_tokens': 83, 'output_tokens': 827}
+    helium = {**planner, 'created_at': (now - timedelta(days=1)).isoformat(),
+              'step_index': 1, 'model': 'gemini-helium-xhigh', 'output_tokens': 123}
     for log in ['transcript', 'transcript_full']:
         write(f'.gemini/antigravity/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/{log}.jsonl',
-              planner, planner)
+              planner, planner, helium, helium)
     return paths
+
+
+def history_cache(run, *, cleared=False):
+    root = run.root / 'home'
+    folder = root / 'Library/Caches/io.github.john1010cmd.agentusagemonitor.candidate/History'
+    names = set() if cleared else {'codex.cache', 'kimi.cache', 'antigravity-app.cache'}
+    # Publishing and clearing can finish just after the WebView updates.
+    deadline = time.monotonic() + 5
+    while True:
+        check(not folder.is_symlink() and folder.resolve() == folder, 'unexpected cache path')
+        actual = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+        if actual == names:
+            break
+        check(time.monotonic() < deadline,
+              'cache not cleared' if cleared else 'incomplete three-source cache')
+        time.sleep(.05)
+    if cleared:
+        return
+    check(folder.stat().st_mode & 0o777 == 0o700, 'cache directory permissions')
+    forbidden = (os.fsencode(root), b'.codex/', b'.kimi-code/', b'.gemini/',
+                 b'wire.jsonl', b'transcript.jsonl', b'rollout-2025-', b'wm_demo', b'session_A',
+                 b'SENTINEL', b'private-response', b'private-item', b'private-turn', b'child-step',
+                 b'00000000-0000-4000-8000-000000000001', b'x' * 64)
+    for name in names:
+        path = folder / name
+        check(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1
+              and path.stat().st_mode & 0o777 == 0o600, 'cache file permissions')
+        data = path.read_bytes()
+        check(data.startswith(b'AUMC') and len(data) > 40, 'empty or invalid history cache')
+        check(not any(token in data for token in forbidden), 'private fixture data in cache')
+    return folder
 
 
 def main():
@@ -89,12 +123,18 @@ def main():
                 driver['capture_live'](run, ask)
                 (run.root / 'data/live.png').rename(run.root / (name + '.png'))
 
-            ask('stats-empty')
             ask('layout-light')
-            capture('initial')
+            # Startup must populate both the dashboard and menu without a click.
+            ask('stats-today')
+            ask('stats-menu-visible')
+            history_cache(run)
+            capture('today')
             ask('stats-read')
             ask('stats-today')
-            capture('today')
+            for name in ('flow', 'cost', 'trend', 'tokens', 'flow'):
+                ask('stats-chart-' + name)
+                if name in ('cost', 'tokens'):
+                    capture('chart-' + name)
             ask('stats-amount-hover')
             capture('today-exact')
             ask('stats-amount-focus')
@@ -122,8 +162,10 @@ def main():
             ask('stats-price-reset')
             ask('stats-price-close')
             ask('stats-today')
+            ask('stats-chart-trend')
             ask('stats-all')
             ask('stats-overview')
+            ask('stats-chart-flow')
             ask('stats-menu-visible')
             ask('stats-settings')
             ask('stats-toggle-counts')
@@ -134,7 +176,11 @@ def main():
             ask('stats-menu-visible')
             for layout in ('light', 'dark', 'narrow'):
                 ask('layout-' + layout)
+                ask('stats-chart-flow')
                 capture('overview-' + layout)
+                ask('stats-graph-center')
+                capture('graph-' + layout)
+                ask('stats-graph-top')
                 ask('stats-amount-hover')
                 ask('stats-amount-focus')
                 if layout in ('dark', 'narrow'):
@@ -143,6 +189,10 @@ def main():
                     capture('settings-' + layout)
                     ask('stats-settings-done')
                     ask('stats-settings-closed')
+            for layout in ('wide', 'wide-dark'):
+                ask('layout-' + layout)
+                ask('stats-chart-flow')
+                capture('overview-' + layout)
             ask('layout-light')
             ask('stats-select-kimi')
             ask('stats-result-kimi')
@@ -156,19 +206,35 @@ def main():
             ask('stats-clear')
             ask('stats-menu-cleared')
             ask('stats-empty')
+            ask('stats-home')
+            ask('stats-empty')
+            capture('cleared')
+            history_cache(run, cleared=True)
             ask('stats-select-kimi')
             ask('stats-empty')
+            ask('stats-price-open')
+            ask('stats-price-pick')
+            ask('stats-price-edit')
+            ask('stats-menu-close')
+            # The native probe checks the exact total, fees, timing and
+            # hidden window before allowing the driver to restore it.
             ask('stats-menu-refresh')
-            ask('stats-today')
+            ask('stats-menu-restore')
+            ask('stats-price-draft')
+            ask('stats-price-close')
+            ask('stats-price-closed')
             ask('stats-menu-visible')
+            history_cache(run)
         check(prices.is_file() and prices.stat().st_mode & 0o777 == 0o600, 'missing private settings')
         before = fingerprint(prices)
+        # Simulate one evicted file in the disposable profile. Relaunch must
+        # recreate it alongside the two warm sources with unchanged totals.
+        (history_cache(run) / 'kimi.cache').rename(run.root / 'evicted-kimi.cache')
         with driver['window'](run) as ask:
-            ask('stats-empty')
             ask('layout-light')
-            ask('stats-read')
-            # Verify the recalculated overview before opening the editor.
+            # Relaunch must also read automatically with the saved price.
             ask('stats-reloaded')
+            history_cache(run)
             ask('stats-price-open')
             ask('stats-price-view')
             ask('stats-price-pick')
@@ -184,7 +250,7 @@ def main():
         check(not prices.exists(), 'confirmed removal failed')
         check(all(fingerprint(path) == before for path, before in protected.items()), 'input changed')
         check(not list(run.root.rglob('usage.sqlite3*')), 'unexpected ledger')
-    print('PASS local stats: three-source overview, Kimi workers, Codex worker and fork with inherited history, archives, App native meters, compact and exact tokens, price save/relaunch/removal, menu privacy and restore, clear, dark settings, light/dark 960 pt, compact 440 pt, no ledger')
+    print('PASS local stats: automatic three-source startup, private cache publication/clear/rebuild, refresh enabled, Kimi workers, Codex worker and fork with inherited history, archives, App native meters, compact and exact tokens, price save/relaunch/removal, menu privacy, hidden refresh and draft restore, clear without refill, dark settings, light/dark 960 and 1180 pt, compact 440 pt, no ledger')
 
 
 if __name__ == '__main__':

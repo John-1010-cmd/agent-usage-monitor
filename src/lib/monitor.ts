@@ -57,6 +57,8 @@ export type LiveView = { asOfMs: number; active: Active[]; recent: Completion | 
 export type MonitorRequest = { query: 'collection' } | { query: 'live'; scope: Scope } | ({ query: 'history' } & HistoryRequest)
   | { query: 'localIcons' }
   | { query: 'localHistory'; id: number; source: import('./local-stats').Client }
+  | import('./local-stats').OverviewRequest
+  | { query: 'localClear' }
   | { query: 'localMenu'; busy: boolean; sources: number; output: string | null }
   | { query: 'localCancel'; id: number };
 export type Result<T> = { ok: true; data: T } | { ok: false; code: DashboardError };

@@ -10,7 +10,7 @@ use super::{
     BTreeMap, Group, Key, Object, Payload, Presence, Stamp, Tool, Values, codex_context, day,
     event_time, identity_digest, valid_identifier,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const MIN_STREAM_MS: i64 = 1_000;
 // Conservative association window, not part of the measured duration.
@@ -62,14 +62,14 @@ struct Message {
     session_id: Presence,
 }
 
-#[derive(Deserialize, Clone, Copy, Eq, PartialEq)]
+#[derive(Deserialize, Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Commentary,
     FinalAnswer,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Sample {
     item: Key,
     tokens: u64,
@@ -86,7 +86,7 @@ impl Sample {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Pending {
     sample: Sample,
     thread: Key,
@@ -240,13 +240,19 @@ pub(super) fn advance(
 
 // Message → response must also be unique across archived files and replays.
 // Conflicts affect this optional statistic only, never the meter itself.
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Links {
+    #[serde(with = "crate::usage_snapshot::keyed")]
     items: BTreeMap<Key, Option<Key>>,
     unkeyed: std::collections::BTreeSet<(Key, Key)>,
 }
 
 impl Links {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn cache_weight(&self) -> usize {
+        self.items.len() + self.unkeyed.len()
+    }
+
     fn insert(&mut self, item: Key, response: Option<Key>) {
         self.items
             .entry(item)

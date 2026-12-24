@@ -1,7 +1,7 @@
-import { clients, validDay, type Client, type RequestError } from "../../lib/local-stats";
+import { clients, validDay, type Bucket, type Client, type RequestError } from "../../lib/local-stats.ts";
 import type { Reading } from "./StatsReport";
-import { defaultPrices, formatUsd, type PriceBook } from "./reference-prices";
-import { metrics, partitions } from "./token-metrics";
+import { defaultPrices, formatUsd, type PriceBook } from "./reference-prices.ts";
+import { metrics, partitions } from "./token-metrics.ts";
 
 export type Readings = Partial<Record<Client, Reading>>;
 export const periods = { today: "今日", week: "近 7 天", month: "本月", recent: "近 30 天", all: "全部历史", custom: "自定义" };
@@ -9,8 +9,32 @@ export type DateFilter = { period: keyof typeof periods; start: string; end: str
 // An empty selection means every model. Validated model IDs cannot contain @.
 export const modelKey = (model: string | null) => model ?? "@unknown";
 
+// These are hidden only from the model picker. Keep all usage and errors.
+const hiddenModels = new Set([modelKey(null), "gemini-3.8-flash-high", "gpt-6.1-sol", "gpt-6.2-astra"]);
+const canSelectModel = (key: string) => !hiddenModels.has(key.replace(/^requested-/, ""));
+const isAutoReview = (model: string | null) => model === "codex-auto-review" || model === "requested-codex-auto-review";
+const reviewLast = (a: string | null, b: string | null) => Number(isAutoReview(a)) - Number(isAutoReview(b));
+const geminiOrder = ["neon", "carbon"].flatMap(family =>
+  ["-xhigh", "-high", "-medium", "-low", ""].flatMap(level => {
+    const id = "gemini-4-" + family + level;
+    return [id, "requested-" + id];
+  }));
+
+function modelOptions(keys: Set<string>) {
+  const options = new Set<string>();
+  // Insert both families at their first occurrence, preserving all other ordering.
+  const grouped = geminiOrder.filter(key => keys.has(key));
+  for (const key of [...keys].sort(reviewLast)) {
+    if (options.has(key) || !canSelectModel(key)) continue;
+    if (grouped.includes(key)) {
+      for (const id of grouped) options.add(id);
+    } else options.add(key);
+  }
+  return options;
+}
+
 export function availableModel(model: string | undefined, readings: Readings, errors: Client[], source?: Client) {
-  if (!model) return undefined;
+  if (!model || !canSelectModel(model)) return undefined;
   const matches = (row: { model: string | null }) => modelKey(row.model) === model;
   for (const client of clients) {
     const reading = readings[client];
@@ -41,10 +65,49 @@ export function bounds(filter: DateFilter, today: string): Interval | null {
 function count() {
   return { n: 0, tokens: 0n };
 }
+function clockTotals() {
+  return { timed: 0, timedOutput: 0n, ms: 0n, peak: null as bigint | null };
+}
+
+export function timingTotals() {
+  return {
+    ...clockTotals(), firstMs: 0n, firstCount: 0, skippedTiming: 0,
+    content: { ...clockTotals(), aggregateOnly: 0 },
+    estimate: clockTotals(),
+  };
+}
+
+function addClock(target: ReturnType<typeof clockTotals>, timed: number, output: string | null,
+  ms: string | null, peakTenths?: string | null) {
+  target.timed += timed;
+  target.timedOutput += BigInt(output ?? 0);
+  target.ms += BigInt(ms ?? 0);
+  if (peakTenths != null) {
+    const peak = BigInt(peakTenths);
+    if (target.peak === null || peak > target.peak) target.peak = peak;
+  }
+}
+
+// Response estimates include first-output waiting. Never mix them with
+// generation durations or visible-text timing, even for the same response.
+export function addTiming(target: ReturnType<typeof timingTotals>, bucket: Bucket) {
+  addClock(target, bucket.timed, bucket.timedOutput, bucket.generationMs, bucket.peakTenths);
+  target.firstMs += BigInt(bucket.firstMs ?? 0);
+  target.firstCount += bucket.firstCount ?? 0;
+  target.skippedTiming += bucket.skippedTiming ?? 0;
+  const { content, estimate } = bucket;
+  if (content) {
+    addClock(target.content, content.timed, content.tokens, content.ms, content.peakTenths);
+    target.content.aggregateOnly += content.aggregateOnly;
+  }
+  if (estimate) {
+    addClock(target.estimate, estimate.timed, estimate.tokens, estimate.ms, estimate.peakTenths);
+  }
+  return target;
+}
+
 function totals() {
-  return { priced: 0, costSum: 0n, savings: 0n, skippedTiming: 0,
-    content: { timed: 0, aggregateOnly: 0, timedOutput: 0n, ms: 0n, peak: null as bigint | null },
-    timed: 0, timedOutput: 0n, ms: 0n, peak: null as bigint | null, firstMs: 0n, firstCount: 0,
+  return { priced: 0, costSum: 0n, savings: 0n, ...timingTotals(),
     records: 0, output: count(), input: count(), cache: count(), total: count(), writes: 0n, estimated: false };
 }
 function modelTotals() {
@@ -66,8 +129,16 @@ function add(target: Quantity, amount: Quantity) {
   target.tokens += amount.tokens;
 }
 
+export type TrendQuantity = Quantity & { cost: bigint; priced: number };
+function addTrend(target: TrendQuantity, amount: TrendQuantity) {
+  add(target, amount);
+  target.cost += amount.cost;
+  target.priced += amount.priced;
+}
+
 function column() {
-  return { total: count(), kimi: count(), codex: count(), antigravity_app: count() };
+  const value = (): TrendQuantity => ({ ...count(), cost: 0n, priced: 0 });
+  return { total: value(), kimi: value(), codex: value(), antigravity_app: value() };
 }
 type Column = ReturnType<typeof column>;
 function trend(rows: Map<string, Column>, interval: Interval) {
@@ -84,8 +155,8 @@ function trend(rows: Map<string, Column>, interval: Interval) {
   for (const { date, values } of daily) {
     const index = Math.floor((Date.parse(date) - Date.parse(first)) / (dayMs * span));
     const target = bars[index]!.values;
-    for (const client of clients) add(target[client], values[client]);
-    add(target.total, values.total);
+    for (const client of clients) addTrend(target[client], values[client]);
+    addTrend(target.total, values.total);
   }
   return { daily, bars, span };
 }
@@ -104,7 +175,7 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
   const hours = Array.from({length:24}, column);
   const incidents: (RequestError & {client:Client})[] = [];
   const rankings: Ranking[] = [];
-  const models = new Map<string, string | null>();
+  const models = new Set<string>();
   const selected = filter.client ? available.filter(c => c === filter.client) : available;
   const selectedSources = new Set<Client>();
   for (const client of ready) {
@@ -114,7 +185,7 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
     const native = !!history.nativeKeys;
     for (const event of history.errors ?? []) {
       const key = modelKey(event.model);
-      models.set(key, event.model);
+      models.add(key);
       if (filter.model && filter.model !== key) continue;
       selectedSources.add(client);
       if (interval && (!interval.start || (event.date && event.date >= interval.start && event.date <= interval.end))) {
@@ -124,7 +195,7 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
     for (const bucket of history.breakdown) {
       const { date, model, fields, records } = bucket;
       const key = modelKey(model);
-      models.set(key, model);
+      models.add(key);
       if (filter.model && filter.model !== key) continue;
       selectedSources.add(client);
       if (!date) undated += records;
@@ -134,26 +205,7 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
       const targets = [row, sources[client], combined];
       for (const target of targets) {
         target.records += records;
-        target.timed += bucket.timed;
-        target.timedOutput += BigInt(bucket.timedOutput ?? 0);
-        target.ms += BigInt(bucket.generationMs ?? 0);
-        target.firstMs += BigInt(bucket.firstMs ?? 0);
-        target.firstCount += bucket.firstCount ?? 0;
-        target.skippedTiming += bucket.skippedTiming ?? 0;
-        if (bucket.content) {
-          const sample = bucket.content;
-          const text = target.content;
-          text.timed += sample.timed;
-          text.aggregateOnly += sample.aggregateOnly;
-          text.timedOutput += BigInt(sample.tokens);
-          text.ms += BigInt(sample.ms);
-          const peak = BigInt(sample.peakTenths);
-          if (text.peak === null || peak > text.peak) text.peak = peak;
-        }
-        if (bucket.peakTenths != null) {
-          const peak = BigInt(bucket.peakTenths);
-          if (target.peak === null || peak > target.peak) target.peak = peak;
-        }
+        addTiming(target, bucket);
       }
       fields.forEach((f, i) => add(row.fields[i]!, { n: f.n, tokens: BigInt(f.sum ?? 0) }));
       for (const part of partitions(bucket, client, native, prices)) {
@@ -175,13 +227,13 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
         }
         if (date && values.total !== null) {
           const daily = byDay.get(date) ?? column();
-          const value = { n, tokens:values.total };
-          add(daily[client], value);
-          add(daily.total, value);
+          const value = { n, tokens: values.total, cost: charge?.cost ?? 0n, priced: charge ? n : 0 };
+          addTrend(daily[client], value);
+          addTrend(daily.total, value);
           byDay.set(date, daily);
           if (hour !== null) {
-            add(hours[hour]![client], value);
-            add(hours[hour]!.total, value);
+            addTrend(hours[hour]![client], value);
+            addTrend(hours[hour]!.total, value);
           }
         }
       }
@@ -194,10 +246,10 @@ export function summarize(readings: Readings, errors: Client[], filter: DateFilt
       rankings.push({ ...row, client, model, cacheHit, cost });
     }
   }
-  rankings.sort((a, b) => Number(!!b.total.n) - Number(!!a.total.n)
+  rankings.sort((a, b) => reviewLast(a.model, b.model) || Number(!!b.total.n) - Number(!!a.total.n)
     || Number(b.total.tokens - a.total.tokens) || b.records - a.records);
   const visible = selected.filter(c => !filter.model || selectedSources.has(c));
-  return { today, interval, ready, available, sources, combined, undated, rankings, visible, models, hours, incidents,
+  return { today, interval, ready, available, sources, combined, undated, rankings, visible, modelOptions: modelOptions(models), hours, incidents,
     ...trend(byDay, interval ?? { start: "", end: "" }) };
 }
 

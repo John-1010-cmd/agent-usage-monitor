@@ -3,10 +3,10 @@
 use super::{
     Group, Key, Kimi, Object, Tool, agree, identity_digest, label, model_label, valid_identifier,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, PartialEq, Eq, Clone)]
+#[derive(Default, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub(super) enum Hint {
     #[default]
     Missing,
@@ -41,7 +41,7 @@ impl Hint {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Coordinate {
     target: Option<Key>,
     session: Option<Key>,
@@ -49,11 +49,13 @@ struct Coordinate {
     conflict: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Links {
     // Both directions must be unambiguous. Replaying an identical terminal
     // does not turn one step into two different steps.
+    #[serde(with = "crate::usage_snapshot::keyed")]
     positions: BTreeMap<Key, Coordinate>,
+    #[serde(with = "crate::usage_snapshot::keyed")]
     targets: BTreeMap<Key, Option<Key>>,
 }
 
@@ -95,6 +97,11 @@ fn position(agent: &str, turn: &str, step: u64) -> Key {
 }
 
 impl Links {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn cache_weight(&self) -> usize {
+        self.positions.len() + self.targets.len()
+    }
+
     pub(super) fn terminal(&mut self, agent: &str, turn: &str, id: Key, line: &[u8]) {
         let Ok(Object(t)) = serde_json::from_slice::<Object<Terminal>>(line) else {
             return;
